@@ -1,0 +1,26 @@
+# Aider model settings for the nathan-legion Ollama models.
+# Referenced by ./bot via --model-settings-file.
+#
+# Key knob for local models: num_ctx. Ollama defaults to a tiny 2048-token
+# context, which cripples agentic coding. We raise it here. Bigger num_ctx =
+# more RAM/VRAM for the KV cache; 16384 is a safe default on the 6GB box with
+# 32GB RAM. Raise to 32768 if you have headroom and want more context.
+
+- name: ollama_chat/qwen3-coder:30b
+  edit_format: diff            # constrain edits to diffs => far more reliable on local models
+  use_repo_map: true
+  weak_model_name: ollama_chat/qwen2.5-coder:1.5b   # fast model for commit msgs / summaries
+  extra_params:
+    num_ctx: 16384
+
+- name: ollama_chat/qwen2.5-coder:7b
+  edit_format: diff
+  use_repo_map: true
+  weak_model_name: ollama_chat/qwen2.5-coder:1.5b
+  extra_params:
+    num_ctx: 16384
+
+- name: ollama_chat/qwen2.5-coder:1.5b
+  edit_format: whole           # 1.5b is too small for reliable diffs; rewrite whole files
+  extra_params:
+    num_ctx: 16384

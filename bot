@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#
+# fergusonllmbot — launch the Aider coding agent against the nathan-legion Ollama box.
+#
+# Usage:
+#   cd ~/code/some-project
+#   bot                       # start the agent in this repo (default model: qwen3-coder:30b)
+#   bot path/to/file.py       # start with files added to the chat
+#   bot -m ollama_chat/qwen2.5-coder:7b   # use a faster model for this run
+#
+# Override the Ollama endpoint (e.g. if MagicDNS isn't set up, use the tailnet IP):
+#   OLLAMA_API_BASE=http://100.115.55.31:11434 bot
+#
+set -euo pipefail
+
+# --- where Ollama lives (reachable over Tailscale) -------------------------
+# Default to the MagicDNS hostname; override with OLLAMA_API_BASE if needed.
+export OLLAMA_API_BASE="${OLLAMA_API_BASE:-http://nathan-legion:11434}"
+
+# --- default model ---------------------------------------------------------
+# qwen3-coder:30b is the agentic/tool-use model. Override with BOT_MODEL or -m.
+DEFAULT_MODEL="${BOT_MODEL:-ollama_chat/qwen3-coder:30b}"
+
+# --- locate this repo (resolve the symlink in ~/.local/bin) ----------------
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+SETTINGS="$REPO_DIR/config/aider.model.settings.yml"
+
+if ! command -v aider >/dev/null 2>&1; then
+  echo "error: 'aider' not found. Run this repo's ./install.sh first." >&2
+  exit 127
+fi
+
+# Quick reachability hint (non-fatal) so failures are obvious.
+if ! curl -fsS --max-time 4 "$OLLAMA_API_BASE/api/version" >/dev/null 2>&1; then
+  echo "warning: can't reach Ollama at $OLLAMA_API_BASE" >&2
+  echo "         is Tailscale up? try: OLLAMA_API_BASE=http://100.115.55.31:11434 bot" >&2
+fi
+
+# If the caller passed their own -m/--model, don't add our default.
+want_default_model=1
+for a in "$@"; do
+  case "$a" in -m|--model) want_default_model=0;; esac
+done
+
+set -- --model-settings-file "$SETTINGS" "$@"
+if [ "$want_default_model" -eq 1 ]; then
+  set -- --model "$DEFAULT_MODEL" "$@"
+fi
+
+exec aider "$@"
