@@ -14,3 +14,4 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
 - The qwen3-coder:30b model was raised to its architectural maximum context of 262144 tokens.
 
 ## Conventions
+- History budget and nightly timer implemented for memory compaction

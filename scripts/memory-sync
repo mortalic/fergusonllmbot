@@ -116,21 +116,45 @@ fi
 
 log "folding $(printf '%s' "$ACTIVITY" | wc -l) commit(s) into $REPO/MEMORY.md"
 
-# --no-auto-commits matters: this runs unattended, and Aider commits edits by
-# default. Leaving the change in the working tree keeps a human in the loop.
-timeout "$TIMEOUT_SECS" aider \
-  --model "$MODEL" \
-  --model-settings-file "$SETTINGS" \
-  --model-metadata-file "$METADATA" \
-  --map-tokens 0 \
-  --no-auto-commits \
-  --no-stream \
-  --yes \
-  --message "$PROMPT" \
-  MEMORY.md
+# --- run the edit in a SANDBOX, not in the repo -----------------------------
+# The prompt tells the model to touch nothing but MEMORY.md. A 30b model does
+# not reliably obey that: on the first unattended run it emitted a
+# SEARCH/REPLACE block for scripts/memory-sync and, because `--yes`
+# auto-accepts adding files to the chat, Aider applied it and corrupted this
+# very script (`syntax error near unexpected token 'then'`).
+#
+# So do not rely on the instruction. Copy MEMORY.md into an empty temp dir and
+# run there with --no-git: any stray edit to another path lands on a file that
+# does not exist in the sandbox and is thrown away with it. The repo is never
+# writable by the model. This also keeps Aider from touching the repo's
+# .gitignore, which it silently does under --yes.
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+cp MEMORY.md "$WORK/MEMORY.md"
 
+( cd "$WORK" && timeout "$TIMEOUT_SECS" aider \
+    --model "$MODEL" \
+    --model-settings-file "$SETTINGS" \
+    --model-metadata-file "$METADATA" \
+    --map-tokens 0 \
+    --no-git \
+    --no-stream \
+    --yes \
+    --message "$PROMPT" \
+    MEMORY.md ) || { log "aider run failed; repo untouched, marker unchanged"; exit 1; }
+
+if [ ! -s "$WORK/MEMORY.md" ]; then
+  die "sandbox MEMORY.md is empty or missing — refusing to copy back"
+fi
+
+if cmp -s "$WORK/MEMORY.md" MEMORY.md; then
+  log "no memory changes produced"
+else
+  cp "$WORK/MEMORY.md" MEMORY.md
+  log "MEMORY.md updated — review and commit:  git diff MEMORY.md"
+fi
+
+# Only advance the marker once the work actually succeeded, so a failed or
+# unreachable run retries the same range next time instead of losing it.
 echo "$HEAD_SHA" > "$MARKER"
 log "done; marker -> $(git rev-parse --short HEAD)"
-if ! git diff --quiet -- MEMORY.md 2>/dev/null; then
-  log "MEMORY.md modified — review and commit:  git diff MEMORY.md"
-fi
