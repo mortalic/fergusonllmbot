@@ -40,11 +40,17 @@ BASE = os.environ.get("OLLAMA_API_BASE", "http://nathan-legion:11434").rstrip("/
 REPO = Path(__file__).resolve().parent.parent
 REPO_SETTINGS = REPO / "config" / "aider.model.settings.yml"
 HOME_SETTINGS = Path.home() / ".aider.model.settings.yml"
-# Aider auto-loads this and budgets the prompt against it. It is a SEPARATE
-# layer from the settings file -- and the one that bit us: it can advertise a
-# larger input budget than num_ctx actually provides, in which case Aider packs
-# an oversized prompt and Ollama silently drops the OLDEST tokens (the system
-# prompt and repo map) rather than erroring.
+# The metadata layer carries max_input_tokens -- the budget Aider PLANS the
+# prompt against. It is SEPARATE from the settings file, and the one that bit
+# us: advertise more than num_ctx and Aider packs an oversized prompt, whereupon
+# Ollama silently drops the OLDEST tokens (system prompt, repo map) without
+# erroring.
+#
+# `bot` passes the REPO copy via --model-metadata-file, which wins over the home
+# copy (verified: an explicit file overrides ~/.aider.model.metadata.json). So
+# the repo file is what actually takes effect; the home file is reported only as
+# a footnote, and matters solely if you run bare `aider` instead of `bot`.
+REPO_METADATA = REPO / "config" / "aider.model.metadata.json"
 HOME_METADATA = Path.home() / ".aider.model.metadata.json"
 
 # Ollama's documented fallbacks when the client sends nothing. These are the
@@ -196,7 +202,8 @@ def report_ollama() -> None:
 
     repo_cfg = parse_aider_settings(REPO_SETTINGS)
     home_cfg = parse_aider_settings(HOME_SETTINGS)
-    meta_cfg = parse_aider_metadata(HOME_METADATA)
+    meta_cfg = parse_aider_metadata(REPO_METADATA)          # what `bot` passes
+    home_meta = parse_aider_metadata(HOME_METADATA)         # bare-`aider` only
     loaded = api_loaded_context()
     sizes = api_loaded_size()
 
@@ -207,11 +214,15 @@ def report_ollama() -> None:
     print(f"\nrepo settings : {REPO_SETTINGS}")
     print(f"home settings : {HOME_SETTINGS}"
           f"{'' if HOME_SETTINGS.exists() else '  (absent)'}")
+    print(f"repo metadata : {REPO_METADATA}"
+          f"{'' if REPO_METADATA.exists() else '  (absent)'}")
     print(f"home metadata : {HOME_METADATA}"
-          f"{'' if HOME_METADATA.exists() else '  (absent)'}")
-    print("note: `bot` passes the repo file via --model-settings-file, which "
-          "Aider loads\n      LAST and applies WHOLESALE — for any model the "
-          "repo file defines, the\n      home file is ignored entirely.")
+          f"{'' if HOME_METADATA.exists() else '  (absent)'}  (bare `aider` only)")
+    print("note: `bot` passes BOTH repo files (--model-settings-file and\n"
+          "      --model-metadata-file). Aider loads them LAST and applies them "
+          "WHOLESALE —\n      for any model the repo files define, the home "
+          "copies are ignored entirely.\n      The home copies still apply if "
+          "you run bare `aider` instead of `bot`.")
 
     for model in repo_cfg:
         eff = repo_cfg[model]  # repo file wins wholesale for models it defines
@@ -253,7 +264,10 @@ def report_ollama() -> None:
                   f"({vram/2**30:.2f} GiB VRAM + {(total-vram)/2**30:.2f} GiB RAM)")
 
         if model in home_cfg and home_cfg[model] != eff:
-            print(f"  (home file also defines this model as {home_cfg[model]} — IGNORED, see note)")
+            print(f"  (home settings also define this model as {home_cfg[model]} — IGNORED, see note)")
+        if model in home_meta and home_meta[model] != meta:
+            print(f"  (home metadata also defines this model as {home_meta[model]} — IGNORED by "
+                  f"`bot`;\n   affects bare `aider` only)")
 
         warns: list[str] = []
         if max_tokens is None:
