@@ -45,11 +45,40 @@ fi
 
 # If the caller passed their own -m/--model, don't add our default.
 want_default_model=1
+want_history=1
 for a in "$@"; do
-  case "$a" in -m|--model) want_default_model=0;; esac
+  case "$a" in
+    -m|--model)                want_default_model=0;;
+    --max-chat-history-tokens) want_history=0;;
+  esac
 done
 
-set -- --model-settings-file "$SETTINGS" --model-metadata-file "$METADATA" "$@"
+# --- chat history budget ---------------------------------------------------
+# Aider computes max_chat_history_tokens as
+#     min(max(max_input_tokens / 16, 1024), 8192)          (aider/models.py)
+# The 8192 is a HARD ceiling, so our 253,952-token input budget still gets
+# compacted at 8K -- the big window never reaches the conversation. Worse, the
+# summarizer is ChatSummary([weak_model, main_model]) and we deliberately set
+# weak == main, so every compaction is a full 30b inference at 7-24 tok/s.
+# Raising this makes the bot both smarter (real history, not a lossy summary)
+# and faster (far fewer summarization stalls). Override with BOT_HISTORY_TOKENS.
+HISTORY_TOKENS="${BOT_HISTORY_TOKENS:-65536}"
+
+# --- persistent per-project context ----------------------------------------
+# Aider has no memory feature; --read is the sanctioned stand-in -- a read-only
+# file pinned into every request. We auto-pin these when the project has them.
+# They stay READ-ONLY here on purpose: scripts/memory-sync opens MEMORY.md
+# editable when it is time to WRITE, which is the only place that should.
+READ_ARGS=()
+for ctx in CONVENTIONS.md MEMORY.md; do
+  [ -f "$ctx" ] && READ_ARGS+=(--read "$ctx")
+done
+
+set -- --model-settings-file "$SETTINGS" --model-metadata-file "$METADATA" \
+       ${READ_ARGS+"${READ_ARGS[@]}"} "$@"
+if [ "$want_history" -eq 1 ]; then
+  set -- --max-chat-history-tokens "$HISTORY_TOKENS" "$@"
+fi
 if [ "$want_default_model" -eq 1 ]; then
   set -- --model "$DEFAULT_MODEL" "$@"
 fi

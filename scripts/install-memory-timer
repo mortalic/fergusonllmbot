@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+#
+# install-memory-timer — install the nightly MEMORY.md refresh on THIS machine.
+#
+# Deliberately not part of install.sh: the timer is a per-machine decision.
+# The always-on box (nathan-legion) is the natural host; a laptop works too
+# thanks to Persistent=true, which makes a missed run fire at next wake.
+#
+# Usage:
+#   scripts/install-memory-timer            # install + enable
+#   scripts/install-memory-timer --uninstall
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BOT_REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+UNIT_DIR="$HOME/.config/systemd/user"
+LIST_DIR="$HOME/.config/fergusonllmbot"
+LIST="$LIST_DIR/memory-repos"
+
+log() { printf '==> %s\n' "$*"; }
+
+if [ "${1:-}" = "--uninstall" ]; then
+  systemctl --user disable --now fergusonllmbot-memory.timer 2>/dev/null || true
+  rm -f "$UNIT_DIR/fergusonllmbot-memory.timer" "$UNIT_DIR/fergusonllmbot-memory.service"
+  systemctl --user daemon-reload
+  log "uninstalled (repo list at $LIST left in place)"
+  exit 0
+fi
+
+mkdir -p "$UNIT_DIR" "$LIST_DIR"
+
+# --- units -----------------------------------------------------------------
+cp "$BOT_REPO/config/systemd/fergusonllmbot-memory.timer" "$UNIT_DIR/"
+sed "s|^ExecStart=.*|ExecStart=$BOT_REPO/scripts/memory-sync-all|" \
+    "$BOT_REPO/config/systemd/fergusonllmbot-memory.service" > "$UNIT_DIR/fergusonllmbot-memory.service"
+
+# On the Ollama host itself, skip the Tailscale round trip.
+if [ "$(hostname)" = "nathan-legion" ]; then
+  sed -i 's|^#Environment=OLLAMA_API_BASE=.*|Environment=OLLAMA_API_BASE=http://localhost:11434|' \
+      "$UNIT_DIR/fergusonllmbot-memory.service"
+  log "detected nathan-legion — pointing at http://localhost:11434"
+fi
+log "units -> $UNIT_DIR"
+
+# --- per-machine repo list -------------------------------------------------
+if [ ! -f "$LIST" ]; then
+  { echo "# Repos to fold into MEMORY.md nightly (one path per line)."
+    echo "# This list is per-machine on purpose and is NOT in git."
+    for d in "$HOME"/src/*/; do
+      [ -d "$d/.git" ] && echo "${d%/}"
+    done
+  } > "$LIST"
+  log "seeded repo list -> $LIST"
+  sed -n '3,$p' "$LIST" | sed 's/^/      /'
+else
+  log "repo list already exists -> $LIST (left alone)"
+fi
+
+# --- linger: user timers must survive logout -------------------------------
+if [ "$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null)" != "yes" ]; then
+  log "enabling linger so the timer runs without an active login"
+  sudo loginctl enable-linger "$USER" \
+    || log "WARNING: could not enable linger; the timer will only run while you are logged in"
+fi
+
+systemctl --user daemon-reload
+systemctl --user enable --now fergusonllmbot-memory.timer
+log "enabled. Next run:"
+systemctl --user list-timers fergusonllmbot-memory.timer --no-pager | sed -n '1,2p'
+log "run once now with:  systemctl --user start fergusonllmbot-memory.service"
+log "watch it with:      journalctl --user -u fergusonllmbot-memory -f"

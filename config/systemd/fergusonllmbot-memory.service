@@ -1,0 +1,31 @@
+[Unit]
+Description=Fold recent repo activity into MEMORY.md via the local LLM
+# Only meaningful once the network is up: on a laptop this reaches nathan-legion
+# over Tailscale; on nathan-legion itself Ollama is local and this is a no-op.
+After=network-online.target
+
+[Service]
+Type=oneshot
+
+# %h is the user's home. Installed by scripts/install-memory-timer, which
+# rewrites this path if the repo lives somewhere other than ~/src.
+ExecStart=%h/src/fergusonllmbot/scripts/memory-sync-all
+
+# uv installs aider into ~/.local/bin, which a systemd unit does NOT inherit.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+# On nathan-legion itself, talk to Ollama directly rather than routing back out
+# through Tailscale. install-memory-timer sets this when installing locally.
+#Environment=OLLAMA_API_BASE=http://localhost:11434
+
+# A cold 30b load plus prefill is minutes, not seconds. memory-sync has its own
+# inner timeout; this is the outer backstop for the whole sweep.
+TimeoutStartSec=3h
+
+# Be a good citizen: this is background housekeeping competing with interactive
+# work on the same box.
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

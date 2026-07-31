@@ -109,6 +109,48 @@ turns sharing a prefix, so only the delta is reprocessed.
 > completes it. Aider streams, which keeps the socket busy during generation, but
 > the silent prefill window is still a real risk on flaky links.
 
+## Memory and compaction
+
+Aider has **no memory feature and no scheduler**, and Ollama is a stateless
+inference server. What follows is built from the parts that do exist.
+
+**Compaction is built in — but was mis-tuned.** Aider summarizes chat history
+once it exceeds `max_chat_history_tokens`, which it computes as
+`min(max(max_input_tokens / 16, 1024), 8192)`. That `8192` is a hard ceiling, so
+even with a 253,952-token budget it compacted at 8K and the big window never
+reached the conversation. Worse, the summarizer is
+`ChatSummary([weak_model, main_model])` and we set weak == main, so every
+compaction was a full 30b inference. `bot` now passes
+`--max-chat-history-tokens 65536` (override with `BOT_HISTORY_TOKENS`), which is
+both smarter (real history instead of a lossy summary) and faster (fewer stalls).
+
+**Memory is a file plus a convention.** `bot` auto-pins `CONVENTIONS.md` and
+`MEMORY.md` via `--read` when the project has them — read-only, so a coding
+session cannot quietly rewrite its own memory. The single writer is:
+
+```bash
+scripts/memory-sync [REPO]        # fold new commits into that repo's MEMORY.md
+MEMORY_DRY_RUN=1 scripts/memory-sync   # print the prompt, call nothing
+```
+
+It no-ops when nothing has landed since its last run (marker in
+`.git/fergusonllmbot-memory-marker`), skips the repo map, and runs with
+`--no-auto-commits` so the change lands in the working tree for you to review.
+
+**Cadence is external**, since neither tool schedules anything:
+
+```bash
+scripts/install-memory-timer          # systemd user timer, nightly 02:30
+scripts/install-memory-timer --uninstall
+```
+
+The repo list is per-machine and **not** in git — x1carbon has `~/src/demiourgos`,
+nathan-legion does not — so each box declares its own in
+`~/.config/fergusonllmbot/memory-repos`. The installer seeds it from `~/src/*`,
+enables linger (user timers otherwise die at logout), and points at
+`localhost:11434` when installed on nathan-legion itself. `Persistent=true` means
+a laptop that was asleep at 02:30 runs at next wake instead of skipping the day.
+
 ## Diagnosing token limits
 
 There are **four** layers, and a gap at any one silently truncates:

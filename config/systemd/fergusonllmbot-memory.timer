@@ -1,0 +1,17 @@
+[Unit]
+Description=Nightly MEMORY.md refresh from recent repo activity
+
+[Timer]
+# 02:30 local. memory-sync no-ops when a repo has no new commits, so a nightly
+# tick is cheap on quiet days.
+OnCalendar=*-*-* 02:30:00
+
+# Essential on a laptop: if the machine was asleep at 02:30, run at next wake
+# instead of silently skipping the day.
+Persistent=true
+
+# Avoid every machine hitting the single Ollama box at the same instant.
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target

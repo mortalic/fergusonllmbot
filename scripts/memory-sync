@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+#
+# memory-sync — fold recent repo activity into a project's MEMORY.md.
+#
+# Aider has no memory feature. This builds one out of the parts it does have:
+# a durable file, `--read` to inject it (see `bot`), and `--message` to drive a
+# single non-interactive turn that WRITES it.
+#
+# Note the deliberate asymmetry with `bot`:
+#   bot          pins MEMORY.md READ-ONLY  (--read)  -> the model may not edit it
+#   memory-sync  opens MEMORY.md EDITABLE            -> the only writer
+# That is what stops a normal coding session from quietly rewriting its own
+# memory mid-task.
+#
+# Usage:
+#   scripts/memory-sync [REPO_PATH]      # default: current directory
+#   MEMORY_DRY_RUN=1 scripts/memory-sync ~/src/foo    # print prompt, don't call
+#
+# Run it by hand (option B) or from the systemd timer (option C, see
+# config/systemd/). Safe to run repeatedly: it no-ops when nothing has landed
+# since the last successful run.
+set -euo pipefail
+
+REPO="${1:-$PWD}"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BOT_REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+SETTINGS="$BOT_REPO/config/aider.model.settings.yml"
+METADATA="$BOT_REPO/config/aider.model.metadata.json"
+
+export OLLAMA_API_BASE="${OLLAMA_API_BASE:-http://nathan-legion:11434}"
+MODEL="${BOT_MODEL:-ollama_chat/qwen3-coder:30b}"
+# A cold 30b load plus prefill can run for many minutes; this is a backstop
+# against a wedged run pinning the box, not a target.
+TIMEOUT_SECS="${MEMORY_TIMEOUT:-2400}"
+MAX_COMMITS="${MEMORY_MAX_COMMITS:-40}"
+
+log() { printf '[memory-sync] %s\n' "$*"; }
+die() { printf '[memory-sync] error: %s\n' "$*" >&2; exit 1; }
+
+[ -d "$REPO/.git" ] || die "not a git repo: $REPO"
+command -v aider >/dev/null 2>&1 || die "aider not found (run install.sh)"
+cd "$REPO"
+
+# Marker lives inside .git so it is never tracked and never dirties the tree.
+MARKER=".git/fergusonllmbot-memory-marker"
+HEAD_SHA="$(git rev-parse HEAD)"
+LAST_SHA="$([ -f "$MARKER" ] && cat "$MARKER" || echo "")"
+
+if [ "$LAST_SHA" = "$HEAD_SHA" ]; then
+  log "no new commits since last run ($(git rev-parse --short HEAD)); nothing to do."
+  exit 0
+fi
+
+# Bound what we feed in: since the marker if we have a valid one, else recent N.
+if [ -n "$LAST_SHA" ] && git cat-file -e "$LAST_SHA^{commit}" 2>/dev/null; then
+  RANGE="$LAST_SHA..HEAD"
+  ACTIVITY="$(git log --no-merges --max-count="$MAX_COMMITS" --format='- %s (%h, %ad)' --date=short "$RANGE")"
+else
+  RANGE="(first run)"
+  ACTIVITY="$(git log --no-merges --max-count="$MAX_COMMITS" --format='- %s (%h, %ad)' --date=short)"
+fi
+
+if [ -z "${ACTIVITY//[[:space:]]/}" ]; then
+  log "no non-merge commits in $RANGE; recording marker and exiting."
+  echo "$HEAD_SHA" > "$MARKER"
+  exit 0
+fi
+
+[ -f MEMORY.md ] || {
+  log "creating MEMORY.md"
+  cat > MEMORY.md <<'SEED'
+# Project memory
+
+Durable facts about this project that are NOT obvious from the code or git
+history: decisions and why they were made, constraints, gotchas that cost real
+time, and conventions discovered the hard way.
+
+Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
+`bot` session. Keep entries short and factual.
+
+## Decisions
+
+## Gotchas
+
+## Conventions
+SEED
+}
+
+# Deliberately no repo map (--map-tokens 0): this task is about the commit log
+# and the existing memory, not about locating code. It saves a large prefill.
+PROMPT="$(cat <<EOF
+Update MEMORY.md from the recent activity below.
+
+Recent commits in this repo:
+$ACTIVITY
+
+Rules:
+- Record DURABLE facts only: decisions and the reasoning behind them,
+  constraints, gotchas that cost real time, conventions discovered the hard way.
+- This is NOT a changelog. Do not restate commit subjects. If a commit implies
+  no durable fact, ignore it entirely. Writing nothing is a valid outcome.
+- Do not duplicate anything MEMORY.md already says; refine the existing wording
+  instead of appending a near-copy.
+- Keep entries to one or two sentences, filed under the existing headings.
+- Do not touch any file other than MEMORY.md.
+EOF
+)"
+
+if [ -n "${MEMORY_DRY_RUN:-}" ]; then
+  log "dry run — prompt follows:"; printf '%s\n' "$PROMPT"; exit 0
+fi
+
+if ! curl -fsS --max-time 6 "$OLLAMA_API_BASE/api/version" >/dev/null 2>&1; then
+  die "can't reach Ollama at $OLLAMA_API_BASE (leaving marker unchanged so this retries)"
+fi
+
+log "folding $(printf '%s' "$ACTIVITY" | wc -l) commit(s) into $REPO/MEMORY.md"
+
+# --no-auto-commits matters: this runs unattended, and Aider commits edits by
+# default. Leaving the change in the working tree keeps a human in the loop.
+timeout "$TIMEOUT_SECS" aider \
+  --model "$MODEL" \
+  --model-settings-file "$SETTINGS" \
+  --model-metadata-file "$METADATA" \
+  --map-tokens 0 \
+  --no-auto-commits \
+  --no-stream \
+  --yes \
+  --message "$PROMPT" \
+  MEMORY.md
+
+echo "$HEAD_SHA" > "$MARKER"
+log "done; marker -> $(git rev-parse --short HEAD)"
+if ! git diff --quiet -- MEMORY.md 2>/dev/null; then
+  log "MEMORY.md modified — review and commit:  git diff MEMORY.md"
+fi

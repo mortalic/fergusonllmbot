@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#
+# memory-sync-all — run memory-sync over every repo this machine cares about.
+#
+# The repo LIST is deliberately per-machine and NOT in git: x1carbon has
+# ~/src/demiourgos, nathan-legion does not. Each box declares its own in
+#     ~/.config/fergusonllmbot/memory-repos
+# one path per line; blank lines and #comments ignored.
+#
+# This is what the systemd timer invokes (see config/systemd/).
+set -uo pipefail          # NOT -e: one bad repo must not abort the rest
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BOT_REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+LIST="${MEMORY_REPO_LIST:-$HOME/.config/fergusonllmbot/memory-repos}"
+
+log() { printf '[memory-sync-all] %s\n' "$*"; }
+
+if [ ! -f "$LIST" ]; then
+  log "no repo list at $LIST — nothing to do."
+  log "create it with one repo path per line, e.g.:  echo ~/src/foo > $LIST"
+  exit 0
+fi
+
+rc=0
+count=0
+while IFS= read -r line; do
+  line="${line%%#*}"                       # strip comments
+  line="$(printf '%s' "$line" | xargs 2>/dev/null || true)"   # trim
+  [ -z "$line" ] && continue
+  repo="${line/#\~/$HOME}"                 # expand a leading ~
+  if [ ! -d "$repo/.git" ]; then
+    log "skip (not a git repo): $repo"
+    continue
+  fi
+  count=$((count + 1))
+  log "--- $repo"
+  if ! "$BOT_REPO/scripts/memory-sync" "$repo"; then
+    log "FAILED: $repo (continuing)"
+    rc=1
+  fi
+done < "$LIST"
+
+log "processed $count repo(s), exit $rc"
+exit "$rc"
