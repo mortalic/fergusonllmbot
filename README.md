@@ -55,6 +55,21 @@ Inside the session: `/add <file>`, `/drop`, `/model <name>`, `/run <cmd>`, `/und
 - **Context size**: edit `num_ctx` in `config/aider.model.settings.yml` (default 16384;
   raise to 32768 for more context at the cost of more RAM).
 
+## Diagnosing token limits
+
+Aider (num_ctx / max_tokens), Ollama (the num_ctx a model is loaded with), and
+the model's own architectural max are three separate layers, and a gap at any
+one silently truncates output — omitting `max_tokens` once dropped Ollama to
+`num_predict=128`. To see all three layers at once on any machine (thin clients
+included — it uses only stdlib over HTTP, no `ollama` binary needed):
+
+```bash
+scripts/token-thresholds
+```
+
+It also surfaces Claude Code's harness settings, and reminds you that the live
+context window is only visible via `/context` inside a session.
+
 ## Models available on nathan-legion
 
 | Model | Notes | ~tok/s |

@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""
+token-thresholds — report the token/context limits actually in effect on THIS
+machine, across every layer that can silently clamp them.
+
+Why this exists
+---------------
+The `bot` path (Aider -> Ollama) has THREE token knobs at THREE layers, and a
+mismatch at any one silently truncates output:
+
+  1. Aider model-settings   num_ctx (KV window) + max_tokens (-> num_predict)
+  2. Ollama runtime         the num_ctx a model was actually loaded with
+  3. The model itself       its architectural maximum context length
+
+Aider REPLACES a model's settings wholesale from --model-settings-file (it does
+NOT merge), so any key this repo's config omits is dropped rather than inherited
+from ~/.aider.model.settings.yml. That is exactly what once left max_tokens
+unset and made Ollama fall back to num_predict=128 (~150-token truncation).
+This script surfaces all three layers so such gaps are obvious at a glance.
+
+It uses only the Python standard library and talks to Ollama over HTTP, so it
+runs unchanged on a thin client (x1carbon, an RPi) that has no `ollama` binary.
+
+Usage:
+  scripts/token-thresholds
+  OLLAMA_API_BASE=http://100.115.55.31:11434 scripts/token-thresholds
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+BASE = os.environ.get("OLLAMA_API_BASE", "http://nathan-legion:11434").rstrip("/")
+REPO = Path(__file__).resolve().parent.parent
+REPO_SETTINGS = REPO / "config" / "aider.model.settings.yml"
+HOME_SETTINGS = Path.home() / ".aider.model.settings.yml"
+
+# Ollama's documented fallbacks when the client sends nothing. These are the
+# "silent floor" the layered config is meant to lift you off of.
+OLLAMA_DEFAULT_NUM_CTX = 2048
+OLLAMA_DEFAULT_NUM_PREDICT = 128
+
+
+# --- tiny HTTP helpers (stdlib only, so thin clients need nothing installed) --
+def http_json(path: str, payload: dict | None = None, timeout: float = 6.0):
+    url = f"{BASE}{path}"
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(
+        url, data=data,
+        headers={"Content-Type": "application/json"} if data else {},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def api_context_max(model: str) -> int | None:
+    """The model's architectural max context, from /api/show model_info."""
+    try:
+        info = http_json("/api/show", {"model": model}).get("model_info", {})
+    except Exception:
+        return None
+    for key, value in info.items():
+        if key.endswith(".context_length"):
+            return int(value)
+    return None
+
+
+def api_loaded_context() -> dict[str, int]:
+    """name -> the num_ctx each currently-resident model was loaded with."""
+    try:
+        models = http_json("/api/ps").get("models", [])
+    except Exception:
+        return {}
+    return {m["name"]: m["context_length"] for m in models if "context_length" in m}
+
+
+# --- Aider settings parsing (no PyYAML dependency; the format is simple) -----
+def parse_aider_settings(path: Path) -> dict[str, dict[str, int]]:
+    """{api_model_name: {'num_ctx': int, 'max_tokens': int}} for each block.
+
+    Deliberately loose: it records any num_ctx / max_tokens line seen within a
+    model block, regardless of nesting depth, which is all we need to compare.
+    """
+    if not path.exists():
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    current: str | None = None
+    for raw in path.read_text().splitlines():
+        line = raw.rstrip()
+        m = re.match(r"\s*-\s*name:\s*(\S+)", line)
+        if m:
+            # Normalise "ollama_chat/qwen3-coder:30b" -> "qwen3-coder:30b".
+            current = re.sub(r"^[^/]+/", "", m.group(1).strip().strip("'\""))
+            out.setdefault(current, {})
+            continue
+        if current is None:
+            continue
+        for key in ("num_ctx", "max_tokens"):
+            km = re.match(rf"\s*{key}:\s*(\d+)", line)
+            if km:
+                out[current][key] = int(km.group(1))
+    return out
+
+
+def fmt(value) -> str:
+    return f"{value:,}" if isinstance(value, int) else str(value)
+
+
+def report_ollama() -> None:
+    print("=" * 72)
+    print("LOCAL LLM (Aider -> Ollama)  —  the `bot` path")
+    print("=" * 72)
+    print(f"endpoint: {BASE}")
+
+    try:
+        version = http_json("/api/version").get("version", "?")
+        print(f"reachable: yes (ollama {version})")
+    except Exception as exc:
+        print(f"reachable: NO ({exc})")
+        print("  Is Tailscale up? MagicDNS should resolve 'nathan-legion'.")
+        print("  Fallback: OLLAMA_API_BASE=http://100.115.55.31:11434")
+        return
+
+    repo_cfg = parse_aider_settings(REPO_SETTINGS)
+    home_cfg = parse_aider_settings(HOME_SETTINGS)
+    loaded = api_loaded_context()
+
+    if not repo_cfg:
+        print(f"\n(no models parsed from {REPO_SETTINGS})")
+        return
+
+    print(f"\nrepo settings : {REPO_SETTINGS}")
+    print(f"home settings : {HOME_SETTINGS}"
+          f"{'' if HOME_SETTINGS.exists() else '  (absent)'}")
+    print("note: `bot` passes the repo file via --model-settings-file, which "
+          "Aider loads\n      LAST and applies WHOLESALE — for any model the "
+          "repo file defines, the\n      home file is ignored entirely.")
+
+    for model in repo_cfg:
+        eff = repo_cfg[model]  # repo file wins wholesale for models it defines
+        num_ctx = eff.get("num_ctx")
+        max_tokens = eff.get("max_tokens")
+        model_max = api_context_max(model)
+        loaded_ctx = loaded.get(model)
+
+        print("\n" + "-" * 72)
+        print(model)
+        print(f"  model architectural max : {fmt(model_max) if model_max else '(unreachable)'}")
+        print(f"  aider num_ctx           : {fmt(num_ctx) if num_ctx is not None else 'UNSET'}"
+              "   (KV window: prompt + generation)")
+        print(f"  aider max_tokens        : {fmt(max_tokens) if max_tokens is not None else 'UNSET'}"
+              "   (-> Ollama num_predict, the generation cap)")
+        print(f"  loaded now in Ollama    : {fmt(loaded_ctx) if loaded_ctx is not None else 'not loaded'}")
+        if model in home_cfg and home_cfg[model] != eff:
+            print(f"  (home file also defines this model as {home_cfg[model]} — IGNORED, see note)")
+
+        warns: list[str] = []
+        if max_tokens is None:
+            warns.append(
+                f"CRITICAL: max_tokens UNSET -> Ollama num_predict falls back to "
+                f"{OLLAMA_DEFAULT_NUM_PREDICT}; output truncates hard. This is the known trap.")
+        if num_ctx is None:
+            warns.append(
+                f"CRITICAL: num_ctx UNSET -> Ollama defaults to "
+                f"{OLLAMA_DEFAULT_NUM_CTX}; context is crippled.")
+        if num_ctx is not None and model_max is not None and num_ctx > model_max:
+            warns.append(f"num_ctx {fmt(num_ctx)} exceeds model max {fmt(model_max)}; will be clamped.")
+        if num_ctx is not None and max_tokens is not None and max_tokens >= num_ctx:
+            warns.append(f"max_tokens {fmt(max_tokens)} >= num_ctx {fmt(num_ctx)}; no room left for the prompt.")
+        if loaded_ctx is not None and num_ctx is not None and loaded_ctx != num_ctx:
+            warns.append(
+                f"loaded with {fmt(loaded_ctx)} but config says {fmt(num_ctx)} — "
+                f"a running session predates the change; it reloads on next cold start.")
+
+        if warns:
+            for w in warns:
+                print(f"  ⚠ {w}")
+        else:
+            print("  ✓ layers consistent")
+
+
+def report_claude_code() -> None:
+    print("\n" + "=" * 72)
+    print("CLAUDE CODE (the harness)  —  if you run `claude` on this box")
+    print("=" * 72)
+
+    try:
+        v = subprocess.run(["claude", "--version"], capture_output=True,
+                           text=True, timeout=10)
+        print(f"version: {v.stdout.strip() or v.stderr.strip() or '?'}")
+    except FileNotFoundError:
+        print("claude: not installed on this box")
+        return
+    except Exception as exc:
+        print(f"claude --version failed: {exc}")
+
+    # Env vars that cap tokens / pick the model. (Never run `claude config` in a
+    # script — with an argument it is interpreted as a PROMPT and starts an agent.)
+    env_keys = [
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "MAX_THINKING_TOKENS",
+        "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_MODEL",
+    ]
+    hits = {k: os.environ[k] for k in env_keys if os.environ.get(k)}
+    print("\nrelevant env vars:")
+    if hits:
+        for k, val in hits.items():
+            print(f"  {k} = {val}")
+    else:
+        print("  (none set — model + context window come from the account/default)")
+
+    # Grep settings files for token/model/compaction keys without launching claude.
+    candidates = [
+        Path.home() / ".claude" / "settings.json",
+        Path.cwd() / ".claude" / "settings.json",
+        Path.cwd() / ".claude" / "settings.local.json",
+    ]
+    pat = re.compile(r"token|model|context|compact|maxOutput", re.I)
+    print("\nsettings.json keys touching tokens/model/context:")
+    found_any = False
+    for path in candidates:
+        if not path.exists():
+            continue
+        matched = [ln.strip() for ln in path.read_text().splitlines() if pat.search(ln)]
+        if matched:
+            found_any = True
+            print(f"  {path}:")
+            for ln in matched:
+                print(f"    {ln}")
+    if not found_any:
+        print("  (nothing configured — so no repo/user setting is capping the window)")
+
+    print("\nThe LIVE context window + current usage are shown only inside an")
+    print("interactive session: run  /context  (budget + what's filling it) and")
+    print("/status  (active model). They cannot be queried non-interactively, so")
+    print("if a number like 64k surprised you, that is where to read the truth.")
+
+
+def main() -> int:
+    report_ollama()
+    report_claude_code()
+    print()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
