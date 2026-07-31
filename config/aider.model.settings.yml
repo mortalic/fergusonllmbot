@@ -11,23 +11,67 @@
 # but omitted max_tokens, so the home file's max_tokens was discarded, nothing
 # mapped to Ollama's num_predict, and Ollama fell back to its default of 128.
 #
-# Token budget (must add up to num_ctx):
-#   num_ctx    32768 = total KV window (prompt + generation)
-#   max_tokens  8192 = generation cap -> Ollama num_predict
-#   -> 24576 left for input; keep ~/.aider.model.metadata.json in sync with this,
-#      otherwise Aider will happily pack more prompt than Ollama's window holds
-#      and Ollama will silently drop the oldest tokens.
+# ---------------------------------------------------------------------------
+# THERE ARE FOUR LAYERS, NOT THREE. The fourth is ~/.aider.model.metadata.json,
+# which carries max_input_tokens -- the budget Aider PLANS the prompt against.
+# It is a separate file from this one and is NOT overridden here. If it exceeds
+# num_ctx, Aider packs an oversized prompt and Ollama silently discards the
+# OLDEST tokens (your system prompt and repo map) without any error. Keep the
+# two in sync; `scripts/token-thresholds` now checks this.
 #
-# KV cache at 32K for this GQA/MoE model is ~3 GB, which sits comfortably next to
-# the ~18 GB Q4_K_M weights in 32 GB RAM. Do NOT raise num_ctx to the model's
-# 262144 architectural max -- that KV cache will not fit.
+#   num_ctx          262144  total KV window (prompt + generation)
+#   max_tokens         8192  generation cap -> Ollama num_predict
+#   max_input_tokens 253952  = num_ctx - max_tokens   (in the metadata file)
+#
+# ---------------------------------------------------------------------------
+# WHY 262144 (the model's architectural max) FITS ON A 30 GiB BOX.
+#
+# KV cache cost is set by the attention shape, not the parameter count. This is
+# a GQA/MoE model with only 4 KV heads over 48 layers:
+#     48 layers * 4 kv_heads * (128 + 128) * 2 bytes = 96 KiB per token at f16
+#
+#   context     KV f16    KV q8_0   KV q4_0
+#   131072      12.0 GiB   6.0 GiB   3.0 GiB
+#   262144      24.0 GiB  12.0 GiB   6.0 GiB
+#
+# At f16 the full window needs 24 GiB of KV on top of ~18.5 GB of weights --
+# impossible. Quantizing the cache to q4_0 brings it to 6 GiB, and the whole
+# thing lands at 26.08 GiB resident (4.47 GiB VRAM + 21.61 GiB RAM), measured.
+#
+# That requires SERVER-SIDE settings on nathan-legion, which this file cannot
+# set -- they live in /etc/systemd/system/ollama.service.d/override.conf:
+#     Environment="OLLAMA_FLASH_ATTENTION=1"    # prerequisite for KV quant
+#     Environment="OLLAMA_KV_CACHE_TYPE=q4_0"
+# If those are ever reverted, the cache returns to f16 and a 262144 load will
+# fail or thrash. `scripts/token-thresholds` prints all three KV columns so the
+# discrepancy is visible.
+#
+# Measured on 2026-07-31 (Ryzen 5 7640HS, RTX 4050 6 GiB, 30 GiB RAM):
+#   - needle-in-haystack recall at 167,395 tokens: PASS (q4_0 did not break it)
+#   - prefill 181 tok/s at 167K tokens (15.4 min); 282 tok/s at 83K; 459 at 5K
+#   - generation degrades with context; this config trades speed for window size
+#     deliberately. Prefill is a one-time cost per prefix -- Ollama reuses the
+#     KV cache across turns that share a prefix, so only the delta is reprocessed.
 
 - name: ollama_chat/qwen3-coder:30b
   edit_format: diff            # constrain edits to diffs => far more reliable on local models
   use_repo_map: true
-  weak_model_name: ollama_chat/qwen2.5-coder:1.5b   # fast model for commit msgs / summaries
+  # NOT a typo -- the weak model is deliberately the SAME model as the main one.
+  #
+  # Ollama's scheduler admits a model based on free GPU memory, not system RAM.
+  # At num_ctx 262144 this model holds 4.47 GiB of the RTX 4050's 6 GiB, leaving
+  # ~1.1 GiB free, so loading qwen2.5-coder:1.5b (predicted 1.8 GiB) EVICTS it:
+  #   sched.go:547 "model predicted to exceed available memory, evicting"
+  #                available="1.1 GiB" gpu_free="1.1 GiB" system_free="21.1 GiB"
+  # Aider calls the weak model on every commit message, so a separate weak model
+  # would evict the 30b constantly -- and each reload discards the KV cache,
+  # forcing a cold reprefill of the whole context (up to ~15 min at 167K tokens).
+  # Reusing the main model keeps it resident and keeps the prefix cache warm.
+  # If num_ctx is ever lowered enough to free GPU headroom, a separate weak model
+  # becomes viable again.
+  weak_model_name: ollama_chat/qwen3-coder:30b
   extra_params:
-    num_ctx: 32768
+    num_ctx: 262144            # architectural max; needs q4_0 KV server-side (see above)
     max_tokens: 8192
 
 - name: ollama_chat/qwen2.5-coder:7b
@@ -35,11 +79,11 @@
   use_repo_map: true
   weak_model_name: ollama_chat/qwen2.5-coder:1.5b
   extra_params:
-    num_ctx: 16384
+    num_ctx: 32768             # this model's architectural max
     max_tokens: 4096
 
 - name: ollama_chat/qwen2.5-coder:1.5b
   edit_format: whole           # 1.5b is too small for reliable diffs; rewrite whole files
   extra_params:
-    num_ctx: 16384
+    num_ctx: 32768             # this model's architectural max
     max_tokens: 4096

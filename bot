@@ -25,6 +25,12 @@ DEFAULT_MODEL="${BOT_MODEL:-ollama_chat/qwen3-coder:30b}"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 SETTINGS="$REPO_DIR/config/aider.model.settings.yml"
+# The metadata file is a SEPARATE layer from the settings file: it carries
+# max_input_tokens, the budget Aider packs the prompt against. Passing it here
+# keeps it version-controlled instead of relying on ~/.aider.model.metadata.json
+# existing on each laptop -- if it is missing, Aider falls back to a generic
+# default unrelated to this box's num_ctx and silently overpacks the window.
+METADATA="$REPO_DIR/config/aider.model.metadata.json"
 
 if ! command -v aider >/dev/null 2>&1; then
   echo "error: 'aider' not found. Run this repo's ./install.sh first." >&2
@@ -43,7 +49,7 @@ for a in "$@"; do
   case "$a" in -m|--model) want_default_model=0;; esac
 done
 
-set -- --model-settings-file "$SETTINGS" "$@"
+set -- --model-settings-file "$SETTINGS" --model-metadata-file "$METADATA" "$@"
 if [ "$want_default_model" -eq 1 ]; then
   set -- --model "$DEFAULT_MODEL" "$@"
 fi

@@ -1,0 +1,28 @@
+{
+  "_comment": "The FOURTH token layer. aider.model.settings.yml sets num_ctx (what Ollama enforces); this file sets max_input_tokens (the budget Aider PLANS the prompt against). If this advertises more than num_ctx, Aider overpacks and Ollama silently discards the OLDEST tokens -- the system prompt and repo map -- with no error at all. Invariant: max_input_tokens + max_output_tokens == num_ctx. Passed explicitly by ./bot via --model-metadata-file so it is version-controlled rather than depending on ~/.aider.model.metadata.json existing. Verify with scripts/token-thresholds.",
+
+  "ollama_chat/qwen3-coder:30b": {
+    "max_input_tokens": 253952,
+    "max_output_tokens": 8192,
+    "litellm_provider": "ollama_chat",
+    "mode": "chat",
+    "input_cost_per_token": 0,
+    "output_cost_per_token": 0
+  },
+  "ollama_chat/qwen2.5-coder:7b": {
+    "max_input_tokens": 28672,
+    "max_output_tokens": 4096,
+    "litellm_provider": "ollama_chat",
+    "mode": "chat",
+    "input_cost_per_token": 0,
+    "output_cost_per_token": 0
+  },
+  "ollama_chat/qwen2.5-coder:1.5b": {
+    "max_input_tokens": 28672,
+    "max_output_tokens": 4096,
+    "litellm_provider": "ollama_chat",
+    "mode": "chat",
+    "input_cost_per_token": 0,
+    "output_cost_per_token": 0
+  }
+}
