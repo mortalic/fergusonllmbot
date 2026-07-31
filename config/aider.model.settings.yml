@@ -1,17 +1,34 @@
 # Aider model settings for the nathan-legion Ollama models.
 # Referenced by ./bot via --model-settings-file.
 #
-# Key knob for local models: num_ctx. Ollama defaults to a tiny 2048-token
-# context, which cripples agentic coding. We raise it here. Bigger num_ctx =
-# more RAM/VRAM for the KV cache; 16384 is a safe default on the 6GB box with
-# 32GB RAM. Raise to 32768 if you have headroom and want more context.
+# IMPORTANT: --model-settings-file is loaded LAST in Aider's search order, and
+# Aider REPLACES a model's settings wholesale rather than merging them
+# (aider/models.py register_models: "Remove all existing settings for this model
+# name"). So this file must repeat every key -- anything omitted here is NOT
+# inherited from ~/.aider.model.settings.yml, it is silently dropped.
+#
+# That is exactly what caused the ~150-token truncation: this file set num_ctx
+# but omitted max_tokens, so the home file's max_tokens was discarded, nothing
+# mapped to Ollama's num_predict, and Ollama fell back to its default of 128.
+#
+# Token budget (must add up to num_ctx):
+#   num_ctx    32768 = total KV window (prompt + generation)
+#   max_tokens  8192 = generation cap -> Ollama num_predict
+#   -> 24576 left for input; keep ~/.aider.model.metadata.json in sync with this,
+#      otherwise Aider will happily pack more prompt than Ollama's window holds
+#      and Ollama will silently drop the oldest tokens.
+#
+# KV cache at 32K for this GQA/MoE model is ~3 GB, which sits comfortably next to
+# the ~18 GB Q4_K_M weights in 32 GB RAM. Do NOT raise num_ctx to the model's
+# 262144 architectural max -- that KV cache will not fit.
 
 - name: ollama_chat/qwen3-coder:30b
   edit_format: diff            # constrain edits to diffs => far more reliable on local models
   use_repo_map: true
   weak_model_name: ollama_chat/qwen2.5-coder:1.5b   # fast model for commit msgs / summaries
   extra_params:
-    num_ctx: 16384
+    num_ctx: 32768
+    max_tokens: 8192
 
 - name: ollama_chat/qwen2.5-coder:7b
   edit_format: diff
@@ -19,8 +36,10 @@
   weak_model_name: ollama_chat/qwen2.5-coder:1.5b
   extra_params:
     num_ctx: 16384
+    max_tokens: 4096
 
 - name: ollama_chat/qwen2.5-coder:1.5b
   edit_format: whole           # 1.5b is too small for reliable diffs; rewrite whole files
   extra_params:
     num_ctx: 16384
+    max_tokens: 4096
