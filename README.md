@@ -230,6 +230,35 @@ scripts/token-thresholds
 It also surfaces Claude Code's harness settings, and reminds you that the live
 context window is only visible via `/context` inside a session.
 
+## Alternative harness: Claude Code against Ollama (tested 2026-12-07)
+
+Ollama 0.30 serves the Anthropic Messages API, so Claude Code itself runs against
+the local model, no Aider in the loop:
+
+```bash
+ANTHROPIC_BASE_URL=http://nathan-legion:11434 ANTHROPIC_AUTH_TOKEN=ollama \
+  claude --model qwen3-coder:30b-262k
+```
+
+Smoke test, one-file bug fix with the edit tool, GPU active, warm model:
+
+| | |
+|---|---|
+| result | correct fix, correct one-line summary |
+| wall time | 2 min 48 s |
+| round trips | 7, all 200 |
+| prefill (cached prefix) | 50–135 tok/s on the delta |
+| generation | ~5 tok/s (this config, 4.47 GiB VRAM + 21.6 GiB RAM) |
+
+So the tool-calling loop works on `qwen3-coder:30b`; the "local models can't
+tool-call" premise that justified Aider's diff format no longer holds for this
+model. Trade-offs not yet measured: multi-file edits, long sessions, and how
+Claude Code's ~10K-token system prompt behaves at the generation speeds above.
+Claude Code also does not recognize the model id and assumes a 1M window; set it
+per <https://code.claude.com/docs/en/model-config> before relying on compaction.
+Use the `-262k` tag: the bare tag loads at Ollama's 4096 default, which was
+observed when Claude Code sent no context size.
+
 ## Models available on nathan-legion
 
 | Model | Notes | ~tok/s |
