@@ -1,0 +1,20 @@
+# Ollama Modelfile: qwen3-coder:30b with its 262,144-token context BAKED IN.
+#
+# Why: the `bot` path has four token layers (Aider settings, Aider metadata,
+# the num_ctx Ollama loads with, the model's architectural max), and a mismatch
+# at any one silently truncates. Baking num_ctx into the model tag makes the
+# SERVER authoritative, so a client that sends no num_ctx (ferguson-assistant,
+# Claude Code via the Anthropic-compatible API, curl) still gets the full window
+# instead of Ollama's 2048 default. Aider still sends num_ctx explicitly; the
+# values agree, so that is harmless.
+#
+# Weights are shared with qwen3-coder:30b (same blobs) -- no extra disk.
+#
+# Create / refresh on nathan-legion:
+#   ollama create qwen3-coder:30b-262k -f config/ollama/qwen3-coder-30b-262k.Modelfile
+#
+# Needs the server-side KV quantization in
+# /etc/systemd/system/ollama.service.d/override.conf (see README) or a 262K
+# load will not fit in 30 GiB.
+FROM qwen3-coder:30b
+PARAMETER num_ctx 262144

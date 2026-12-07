@@ -28,7 +28,7 @@ SETTINGS="$BOT_REPO/config/aider.model.settings.yml"
 METADATA="$BOT_REPO/config/aider.model.metadata.json"
 
 export OLLAMA_API_BASE="${OLLAMA_API_BASE:-http://nathan-legion:11434}"
-MODEL="${BOT_MODEL:-ollama_chat/qwen3-coder:30b}"
+MODEL="${BOT_MODEL:-ollama_chat/qwen3-coder:30b-262k}"
 # A cold 30b load plus prefill can run for many minutes; this is a backstop
 # against a wedged run pinning the box, not a target.
 TIMEOUT_SECS="${MEMORY_TIMEOUT:-2400}"
@@ -54,10 +54,10 @@ fi
 # Bound what we feed in: since the marker if we have a valid one, else recent N.
 if [ -n "$LAST_SHA" ] && git cat-file -e "$LAST_SHA^{commit}" 2>/dev/null; then
   RANGE="$LAST_SHA..HEAD"
-  ACTIVITY="$(git log --no-merges --max-count="$MAX_COMMITS" --format='- %s (%h, %ad)' --date=short "$RANGE")"
+  ACTIVITY="$(git log --no-merges --max-count="$MAX_COMMITS" --format='%n### %s (%h, %ad)%n%b' --date=short "$RANGE")"
 else
   RANGE="(first run)"
-  ACTIVITY="$(git log --no-merges --max-count="$MAX_COMMITS" --format='- %s (%h, %ad)' --date=short)"
+  ACTIVITY="$(git log --no-merges --max-count="$MAX_COMMITS" --format='%n### %s (%h, %ad)%n%b' --date=short)"
 fi
 
 if [ -z "${ACTIVITY//[[:space:]]/}" ]; then
@@ -89,20 +89,30 @@ SEED
 # Deliberately no repo map (--map-tokens 0): this task is about the commit log
 # and the existing memory, not about locating code. It saves a large prefill.
 PROMPT="$(cat <<EOF
-Update MEMORY.md from the recent activity below.
+Update MEMORY.md from the recent commits below, or leave it unchanged.
 
-Recent commits in this repo:
-$ACTIVITY
+MEMORY.md is NOT a changelog. git log already records WHAT changed; this file
+records only what git log cannot: WHY a decision was made, what was tried and
+rejected, a constraint of the hardware or environment, or a gotcha that cost
+real time. Commit subjects and bodies are below; the reasoning you are looking
+for lives in the bodies.
+
+The test for every candidate entry: could someone reconstruct it by reading
+the diff or the commit subject? If yes, it does not belong here. Entries like
+"Added X", "Implemented Y", "Z now works" always fail this test. The expected
+outcome for most runs is NO CHANGE.
+
+An entry that does belong must name the decision AND the reason, in one or two
+sentences, e.g. "weak model == main model, because a second model evicts the
+30b from the 6 GiB GPU and discards the KV cache."
 
 Rules:
-- Record DURABLE facts only: decisions and the reasoning behind them,
-  constraints, gotchas that cost real time, conventions discovered the hard way.
-- This is NOT a changelog. Do not restate commit subjects. If a commit implies
-  no durable fact, ignore it entirely. Writing nothing is a valid outcome.
-- Do not duplicate anything MEMORY.md already says; refine the existing wording
-  instead of appending a near-copy.
-- Keep entries to one or two sentences, filed under the existing headings.
+- File under the existing headings. Do not add headings or a dated log.
+- Do not duplicate or paraphrase anything already present.
 - Do not touch any file other than MEMORY.md.
+
+Recent commits:
+$ACTIVITY
 EOF
 )"
 

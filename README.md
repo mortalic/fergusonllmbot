@@ -5,18 +5,20 @@ to the **Ollama** instance on `nathan-legion` over **Tailscale**.
 
 It's a thin wrapper around [Aider](https://aider.chat) (chosen for its reliability
 with local models — it constrains the model to diff-based edits) pointed at the
-`qwen3-coder:30b` agentic coding model.
+`qwen3-coder:30b-262k` agentic coding model (a tag of `qwen3-coder:30b` with the
+262K context baked in, see below).
 
 ## How it works
 
 ```
   laptop (bot -> aider)  ──HTTP over Tailscale──►  nathan-legion : 11434 (Ollama)
-                                                     qwen3-coder:30b  (agentic)
+                                                     qwen3-coder:30b-262k  (agentic)
                                                      qwen2.5-coder:7b / 1.5b
 ```
 
 - `bot` — launcher: sets the Ollama endpoint + model, then runs `aider` in your cwd.
 - `config/aider.model.settings.yml` — per-model settings (notably `num_ctx`).
+- `config/ollama/*.Modelfile` — the `-262k` model tag; makes the server authoritative for context.
 - `install.sh` — one-shot setup (uv + aider + the `bot` command). **No Python venv to manage.**
 
 ## Install (per laptop)
@@ -38,7 +40,7 @@ If MagicDNS isn't enabled, use the tailnet IP (see below).
 
 ```bash
 cd ~/code/some-project
-bot                                   # start the agent (default: qwen3-coder:30b)
+bot                                   # start the agent (default: qwen3-coder:30b-262k)
 bot src/app.py src/util.py            # start with files in the chat
 bot -m ollama_chat/qwen2.5-coder:7b   # faster model for simple stuff
 ```
@@ -57,6 +59,25 @@ Inside the session: `/add <file>`, `/drop`, `/model <name>`, `/run <cmd>`, `/und
   `num_ctx` in `config/aider.model.settings.yml` and `max_input_tokens` in
   `config/aider.model.metadata.json`, where
   `max_input_tokens + max_output_tokens == num_ctx`.
+
+## The `-262k` model tag
+
+`qwen3-coder:30b-262k` is `qwen3-coder:30b` with `PARAMETER num_ctx 262144` baked
+in via `config/ollama/qwen3-coder-30b-262k.Modelfile`. Same blobs, no extra disk.
+Two reasons:
+
+1. **The server is authoritative.** A client that sends no `num_ctx` (ferguson-assistant,
+   Claude Code through Ollama's Anthropic-compatible API, plain `curl`) gets the full
+   window instead of Ollama's 2048 default. Aider still sends `num_ctx`; the values agree.
+2. **One resident load.** Ollama's scheduler treats two tags of the same weights as two
+   models, so `bot` on one tag and another client on the other would evict each other.
+   Everything should use `-262k`.
+
+Recreate it on nathan-legion after an `ollama pull qwen3-coder:30b`:
+
+```bash
+ollama create qwen3-coder:30b-262k -f config/ollama/qwen3-coder-30b-262k.Modelfile
+```
 
 ## Server-side prerequisites on nathan-legion
 
@@ -134,8 +155,15 @@ MEMORY_DRY_RUN=1 scripts/memory-sync   # print the prompt, call nothing
 ```
 
 It no-ops when nothing has landed since its last run (marker in
-`.git/fergusonllmbot-memory-marker`), skips the repo map, and runs with
-`--no-auto-commits` so the change lands in the working tree for you to review.
+`.git/fergusonllmbot-memory-marker`), skips the repo map, and runs in a temp-dir
+sandbox so the change lands in the working tree for you to review.
+
+The prompt feeds commit **bodies**, not just subjects, and tells the model that
+anything reconstructible from the diff or subject does not belong: an entry must
+name a decision *and* its reason, and "no change" is the expected outcome of most
+runs. The first months of output were changelog restatements ("Implemented X"),
+which is what git log is for. Reasoning only reaches MEMORY.md if it is in the
+commit message, so write it there.
 
 **Cadence is external**, since neither tool schedules anything:
 
@@ -150,6 +178,21 @@ nathan-legion does not — so each box declares its own in
 enables linger (user timers otherwise die at logout), and points at
 `localhost:11434` when installed on nathan-legion itself. `Persistent=true` means
 a laptop that was asleep at 02:30 runs at next wake instead of skipping the day.
+
+## `~/.aider.conf.yml` can silently override all of this
+
+Keys in Aider's home config are CLI-level and **beat the model-settings file**.
+`bot` overrides some explicitly, but any other key there still applies to every
+`bot` session. A stale `weak-model: qwen2.5-coder:1.5b` from an old 32K setup sat
+there for months, loading the 1.5b on every commit message and evicting the 30b,
+exactly the failure the weak == main choice exists to prevent. `scripts/token-thresholds`
+now reports such keys. On nathan-legion the home model files are symlinks into
+`config/`, so bare `aider` and `bot` agree; do the same on each laptop:
+
+```bash
+ln -sf ~/.fergusonllmbot/config/aider.model.settings.yml  ~/.aider.model.settings.yml
+ln -sf ~/.fergusonllmbot/config/aider.model.metadata.json ~/.aider.model.metadata.json
+```
 
 ## Diagnosing token limits
 
@@ -179,7 +222,8 @@ context window is only visible via `/context` inside a session.
 
 | Model | Notes | ~tok/s |
 |---|---|---|
-| `qwen3-coder:30b` | agentic / tool-use (default), 262K context | ~24 short ctx / ~7 at 64K |
+| `qwen3-coder:30b-262k` | agentic / tool-use (default), 262K context baked into the tag | ~24 short ctx / ~7 at 64K |
+| `qwen3-coder:30b` | same weights, Ollama default num_ctx (2048). Do not use directly. | — |
 | `qwen2.5-coder:7b` | fully on GPU, snappy | ~40 |
 | `qwen2.5-coder:1.5b` | fast, weak model for commit msgs | ~145 |
 | `nomic-embed-text` | embeddings | — |

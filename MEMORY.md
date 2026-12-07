@@ -8,13 +8,24 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
 `bot` session. Keep entries short and factual.
 
 ## Decisions
-- Implemented history budget and nightly timer for memory compaction to manage token usage efficiently
-- Added sandboxing to memory-sync to prevent model from touching the repo directly
+
+- The weak model is the main model on purpose: at 262K context the 30b holds
+  4.47 GiB of the 6 GiB GPU, so loading qwen2.5-coder:1.5b for a commit message
+  evicts it and discards the KV cache (a cold reprefill of up to 15 minutes).
+- Context is baked into the `qwen3-coder:30b-262k` tag so the server is
+  authoritative and every client shares one resident load. Two tags of the same
+  weights count as two models to Ollama's scheduler and evict each other.
+- memory-sync runs in a temp-dir sandbox with `--no-git`, because under `--yes`
+  the 30b emitted an edit to `scripts/memory-sync` itself and Aider applied it.
 
 ## Gotchas
-- Silent output truncation was a problem due to unset max_tokens; this was fixed by explicitly setting max_tokens per model.
-- The qwen3-coder:30b model was raised to its architectural maximum context of 262144 tokens.
+
+- Aider replaces a model's settings wholesale from `--model-settings-file`; it
+  does not merge. Omitting `max_tokens` once dropped Ollama to num_predict=128.
+- `~/.aider.conf.yml` keys that `bot` does not override still apply. A stale
+  `weak-model:` there silently beat the settings file for months (found 2026-12-07).
+  The home model files are now symlinks into this repo's `config/`.
+- Aider caps `max_chat_history_tokens` at 8192 regardless of budget; `bot`
+  passes 65536 explicitly or the big window never reaches the conversation.
 
 ## Conventions
-- History budget and nightly timer implemented for memory compaction
-- .aider* files are now ignored as they're generated during unattended memory-sync runs

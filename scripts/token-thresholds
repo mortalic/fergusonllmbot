@@ -317,6 +317,46 @@ def report_ollama() -> None:
             print("  ✓ layers consistent")
 
 
+HOME_CONF = Path.home() / ".aider.conf.yml"
+# Keys in ~/.aider.conf.yml are CLI-level and beat the model-settings file.
+# `bot` overrides some of them explicitly; any other one here still applies to
+# every `bot` session. A stale `weak-model:` was found doing exactly that.
+CONF_OVERRIDES = {
+    "weak-model": "beats weak_model_name in the settings file -> GPU eviction of the 30b",
+    "map-tokens": "caps the repo map regardless of the 262K window",
+    "max-chat-history-tokens": "bot passes its own; harmless unless bot changes",
+    "model-settings-file": "would replace the repo's settings file",
+    "model-metadata-file": "would replace the repo's metadata file",
+    "editor-model": "a third model load; see weak-model",
+}
+
+
+def report_home_conf() -> None:
+    print("\n" + "=" * 72)
+    print("AIDER HOME CONFIG  —  ~/.aider.conf.yml (CLI-level keys beat model settings)")
+    print("=" * 72)
+    if not HOME_CONF.exists():
+        print("absent — nothing can override the repo config from here")
+        return
+    hits = []
+    for raw in HOME_CONF.read_text().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        m = re.match(r"([a-z][a-z0-9-]*)\s*:\s*(.*)$", line)
+        if m and m.group(1) in CONF_OVERRIDES:
+            hits.append((m.group(1), m.group(2), CONF_OVERRIDES[m.group(1)]))
+    if hits:
+        for key, val, why in hits:
+            print(f"  ⚠ {key}: {val}\n      {why}")
+    else:
+        print("  ✓ no keys that override the repo's model config")
+    for home, repo in ((HOME_SETTINGS, REPO_SETTINGS), (HOME_METADATA, REPO_METADATA)):
+        if home.is_symlink() and home.resolve() == repo.resolve():
+            print(f"  ✓ {home.name} -> repo copy (bare `aider` matches `bot`)")
+        elif home.exists():
+            print(f"  ⚠ {home.name} is a separate file; bare `aider` will not match `bot`."
+                  f"\n      fix: ln -sf {repo} {home}")
+
+
 def report_claude_code() -> None:
     print("\n" + "=" * 72)
     print("CLAUDE CODE (the harness)  —  if you run `claude` on this box")
@@ -375,6 +415,7 @@ def report_claude_code() -> None:
 
 def main() -> int:
     report_ollama()
+    report_home_conf()
     report_claude_code()
     print()
     return 0
