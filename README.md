@@ -200,12 +200,23 @@ a laptop that was asleep at 02:30 runs at next wake instead of skipping the day.
 Output tokens: ~7,228 of 8,192 -- possibly exceeded output limit!
 ```
 
-Aider does not resume a truncated reply, so edits in the cut-off tail are lost. The
-input budget dropped by the same 8,192 to 245,760; the invariant
-`max_input_tokens + max_output_tokens == num_ctx` still holds. If the same warning
-appears with output near 16K, the model is probably looping (repeating itself),
-not writing a long diff: `/clear` and ask for less in one message rather than
-raising the cap again.
+The input budget dropped by the same 8,192 to 245,760; the invariant
+`max_input_tokens + max_output_tokens == num_ctx` still holds.
+
+**Replies now roll over the cap instead of failing.** Aider can resume a truncated
+reply, but only if the model's metadata says `supports_assistant_prefill: true`,
+which is unset for Ollama models by default. With it set (as it now is for the 30b
+and 7b in `config/aider.model.metadata.json`), a reply that hits `max_tokens` is
+sent back as the opening of the assistant turn and the model continues from where
+it stopped; Aider announces this at startup as "infinite output". Ollama's renderer
+leaves a trailing assistant message open, and the continuation reuses the KV prefix,
+so each extra round costs ~1 token of prefill. Verified 2026-12-07 with a 40-token
+cap: four chained requests of 40 + 40 + 40 + 17 tokens produced one coherent reply.
+
+The cap is therefore a chunk size, not a wall. It still matters for one case: output
+that keeps growing on a small task means the model is looping (repeating itself), and
+infinite output will let it loop until the context fills. If a reply is visibly
+repeating, `Ctrl-C`, `/clear`, and ask for less in one message.
 
 ## `~/.aider.conf.yml` can silently override all of this
 
@@ -282,7 +293,7 @@ observed when Claude Code sent no context size.
 | `qwen3-coder:30b-262k` | agentic / tool-use (default), 262K context baked into the tag | ~24 short ctx / ~7 at 64K |
 | `qwen3-coder:30b` | same weights, Ollama default num_ctx (2048). Do not use directly. | — |
 | `qwen2.5-coder:7b` | fully on GPU, snappy | ~40 |
-| `qwen2.5-coder:1.5b` | fast, weak model for commit msgs | ~145 |
+| `qwen2.5-coder:1.5b` | **incoherent on this server** (2026-12-07), likely the q4_0 KV cache; no longer used as a weak model | ~145 |
 | `nomic-embed-text` | embeddings | — |
 
 > Local models are not Claude. Expect slower, less polished results than Claude Code —

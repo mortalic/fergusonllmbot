@@ -77,11 +77,18 @@
 - name: ollama_chat/qwen2.5-coder:7b
   edit_format: diff
   use_repo_map: true
-  weak_model_name: ollama_chat/qwen2.5-coder:1.5b
+  # Was qwen2.5-coder:1.5b. On 2026-12-07 the 1.5b produced word salad on both
+  # GPU and CPU ("There is 122 months months have 915 days") while the 7b was
+  # fine, so its commit messages were garbage. Likely cause: the server-wide
+  # q4_0 KV cache is too lossy for a model with only 2 KV heads. Use the 7b for
+  # its own bookkeeping; it fits the GPU, so there is no eviction cost.
+  weak_model_name: ollama_chat/qwen2.5-coder:7b
   extra_params:
     num_ctx: 32768             # this model's architectural max
     max_tokens: 4096
 
+# NOT RECOMMENDED: output was incoherent on this server as of 2026-12-07 (see the
+# 7b entry). Kept so an explicit `-m` still has sane limits.
 - name: ollama_chat/qwen2.5-coder:1.5b
   edit_format: whole           # 1.5b is too small for reliable diffs; rewrite whole files
   extra_params:
