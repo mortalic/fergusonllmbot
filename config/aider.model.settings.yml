@@ -20,8 +20,8 @@
 # two in sync; `scripts/token-thresholds` now checks this.
 #
 #   num_ctx          262144  total KV window (prompt + generation)
-#   max_tokens         8192  generation cap -> Ollama num_predict
-#   max_input_tokens 253952  = num_ctx - max_tokens   (in the metadata file)
+#   max_tokens        16384  generation cap -> Ollama num_predict
+#   max_input_tokens 245760  = num_ctx - max_tokens   (in the metadata file)
 #
 # ---------------------------------------------------------------------------
 # WHY 262144 (the model's architectural max) FITS ON A 30 GiB BOX.
@@ -72,7 +72,7 @@
   weak_model_name: ollama_chat/qwen3-coder:30b-262k
   extra_params:
     num_ctx: 262144            # architectural max; needs q4_0 KV server-side (see above)
-    max_tokens: 8192
+    max_tokens: 16384           # raised from 8192 on 2026-12-07: a multi-file diff reply hit the cap and was truncated
 
 - name: ollama_chat/qwen2.5-coder:7b
   edit_format: diff

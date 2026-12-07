@@ -150,7 +150,7 @@ inference server. What follows is built from the parts that do exist.
 **Compaction is built in — but was mis-tuned.** Aider summarizes chat history
 once it exceeds `max_chat_history_tokens`, which it computes as
 `min(max(max_input_tokens / 16, 1024), 8192)`. That `8192` is a hard ceiling, so
-even with a 253,952-token budget it compacted at 8K and the big window never
+even with a 245,760-token budget it compacted at 8K and the big window never
 reached the conversation. Worse, the summarizer is
 `ChatSummary([weak_model, main_model])` and we set weak == main, so every
 compaction was a full 30b inference. `bot` now passes
@@ -190,6 +190,22 @@ nathan-legion does not — so each box declares its own in
 enables linger (user timers otherwise die at logout), and points at
 `localhost:11434` when installed on nathan-legion itself. `Persistent=true` means
 a laptop that was asleep at 02:30 runs at next wake instead of skipping the day.
+
+## Output cap
+
+`max_tokens` (settings) and `max_output_tokens` (metadata) are **16,384**, raised from
+8,192 on 2026-12-07 after a `bot` reply hit the cap mid-diff:
+
+```
+Output tokens: ~7,228 of 8,192 -- possibly exceeded output limit!
+```
+
+Aider does not resume a truncated reply, so edits in the cut-off tail are lost. The
+input budget dropped by the same 8,192 to 245,760; the invariant
+`max_input_tokens + max_output_tokens == num_ctx` still holds. If the same warning
+appears with output near 16K, the model is probably looping (repeating itself),
+not writing a long diff: `/clear` and ask for less in one message rather than
+raising the cap again.
 
 ## `~/.aider.conf.yml` can silently override all of this
 

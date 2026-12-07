@@ -58,7 +58,7 @@ done
 # --- chat history budget ---------------------------------------------------
 # Aider computes max_chat_history_tokens as
 #     min(max(max_input_tokens / 16, 1024), 8192)          (aider/models.py)
-# The 8192 is a HARD ceiling, so our 253,952-token input budget still gets
+# The 8192 is a HARD ceiling, so our 245,760-token input budget still gets
 # compacted at 8K -- the big window never reaches the conversation. Worse, the
 # summarizer is ChatSummary([weak_model, main_model]) and we deliberately set
 # weak == main, so every compaction is a full 30b inference at 7-24 tok/s.
