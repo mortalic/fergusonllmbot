@@ -262,6 +262,12 @@ def report_ollama() -> None:
             total, vram = sizes[model]
             print(f"  resident footprint      : {total/2**30:5.2f} GiB "
                   f"({vram/2**30:.2f} GiB VRAM + {(total-vram)/2**30:.2f} GiB RAM)")
+            if vram == 0:
+                print("  ⚠ CRITICAL: 0 GiB VRAM — Ollama loaded this model CPU-ONLY. Prefill drops "
+                      "from ~450 to ~4 tok/s.\n    Seen 2026-12-07 after a Fedora upgrade: ollama "
+                      "started before akmods had rebuilt the nvidia module, so GPU\n    discovery "
+                      "found nothing. Check `journalctl -u ollama -b | grep 'inference compute'`; "
+                      "fix: sudo systemctl restart ollama")
 
         if model in home_cfg and home_cfg[model] != eff:
             print(f"  (home settings also define this model as {home_cfg[model]} — IGNORED, see note)")

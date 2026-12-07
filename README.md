@@ -130,6 +130,18 @@ turns sharing a prefix, so only the delta is reprocessed.
 > completes it. Aider streams, which keeps the socket busy during generation, but
 > the silent prefill window is still a real risk on flaky links.
 
+### Ollama must start after the NVIDIA module exists
+
+On the first boot after a kernel upgrade, akmods rebuilds `nvidia-kmod` for about
+40 s. Ollama's stock unit only orders itself after the network, so on 2026-12-07 it
+started mid-rebuild, found no GPU, and served the 30b **CPU-only** for the rest
+of the day with no error anywhere: prefill fell from ~450 to ~4 tok/s and every
+Claude Code request timed out. A drop-in now orders Ollama after `akmods.service`
+and waits up to 2 min for `nvidia-smi` to answer; the reference copy is
+`config/systemd/ollama.service.d/10-after-akmods.conf`. `scripts/token-thresholds`
+flags a resident model with 0 GiB VRAM, which is the symptom. Fix on the spot:
+`sudo systemctl restart ollama`.
+
 ## Memory and compaction
 
 Aider has **no memory feature and no scheduler**, and Ollama is a stateless

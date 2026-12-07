@@ -25,6 +25,10 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
 - `~/.aider.conf.yml` keys that `bot` does not override still apply. A stale
   `weak-model:` there silently beat the settings file for months (found 2026-12-07).
   The home model files are now symlinks into this repo's `config/`.
+- A model resident with 0 GiB VRAM means Ollama started before the NVIDIA module
+  was ready (akmods rebuilds it on the first boot after a kernel upgrade) and is
+  running CPU-only, ~100x slower, with no error. Restart ollama. A systemd
+  drop-in now orders it after akmods.
 - Aider caps `max_chat_history_tokens` at 8192 regardless of budget; `bot`
   passes 65536 explicitly or the big window never reaches the conversation.
 
