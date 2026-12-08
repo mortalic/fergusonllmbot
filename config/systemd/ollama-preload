@@ -1,0 +1,14 @@
+#!/bin/sh
+# Load qwen3-coder:30b-262k into Ollama and pin it (keep_alive -1).
+# Run by ollama-preload.service after every Ollama (re)start.
+BASE="${OLLAMA_API_BASE:-http://127.0.0.1:11434}"
+MODEL="${PRELOAD_MODEL:-qwen3-coder:30b-262k}"
+i=0
+until curl -fsS --max-time 5 "$BASE/api/version" >/dev/null 2>&1; do
+  i=$((i+1)); [ "$i" -ge 60 ] && { echo "ollama not answering after 5 min" >&2; exit 1; }
+  sleep 5
+done
+# Empty prompt + keep_alive: Ollama's documented "load only" request.
+curl -fsS --max-time 900 "$BASE/api/generate" \
+  -d "{\"model\":\"$MODEL\",\"keep_alive\":-1}" >/dev/null
+echo "preloaded $MODEL"

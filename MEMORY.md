@@ -9,6 +9,9 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
 
 ## Decisions
 
+- nathan-legion is dedicated to `bot` (2026-12-07): ferguson-assistant will run
+  elsewhere. Hence keep-alive forever, one model slot, a boot-time preload, and
+  no desktop. Anything that wants a second model resident is out of scope here.
 - The weak model is the main model on purpose: at 262K context the 30b holds
   4.47 GiB of the 6 GiB GPU, so loading qwen2.5-coder:1.5b for a commit message
   evicts it and discards the KV cache (a cold reprefill of up to 15 minutes).

@@ -1,0 +1,16 @@
+[Unit]
+Description=Preload qwen3-coder:30b-262k into Ollama so the first request is warm
+# Runs after Ollama starts and again whenever it restarts (PartOf). The load
+# takes 1-2 min; without this, the first `bot` turn after a reboot waits that long.
+After=ollama.service
+Requires=ollama.service
+PartOf=ollama.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ollama-preload
+TimeoutStartSec=20min
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

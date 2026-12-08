@@ -79,6 +79,27 @@ Recreate it on nathan-legion after an `ollama pull qwen3-coder:30b`:
 ollama create qwen3-coder:30b-262k -f config/ollama/qwen3-coder-30b-262k.Modelfile
 ```
 
+## nathan-legion is dedicated to `bot` (2026-12-07)
+
+ferguson-assistant will not run on this box, so the server is tuned for one
+user, one model, always warm:
+
+- `OLLAMA_KEEP_ALIVE=-1` and `OLLAMA_MAX_LOADED_MODELS=1`: the 30b never unloads
+  and nothing can evict it, so its KV prefix cache stays warm between sessions.
+- `ollama-preload.service` loads the 30b at boot and after every Ollama restart
+  (`PartOf=ollama.service`), so the first turn after a reboot is not a 1-2 min wait.
+- The desktop is off (`multi-user.target`); KRDP is started on demand.
+- tuned `throughput-performance`, performance governor. The 30b's 21 GiB of
+  weights in RAM are processed on the CPU, so generation speed is memory
+  bandwidth bound; there is nothing left to tune there.
+- `bot` history budget raised to 131,072.
+
+Considered and rejected: KV cache at q8_0 instead of q4_0 would double the cache
+to 12 GiB and not fit; the needle test at 167K passed on q4_0, so there is no
+quality reason to pay for it. Reference copies of the server units are in
+`config/systemd/`. Note for systemd drop-ins: `Environment=` lines must not carry
+trailing `# comments`; systemd parses the words as extra (invalid) assignments.
+
 ## Server-side prerequisites on nathan-legion
 
 The 262,144 window only fits because the KV cache is quantized. These live in
@@ -89,6 +110,9 @@ The 262,144 window only fits because the KV cache is quantized. These live in
 Environment="OLLAMA_FLASH_ATTENTION=1"   # prerequisite for KV cache quantization
 Environment="OLLAMA_KV_CACHE_TYPE=q4_0"
 ```
+
+The full file, including the keep-alive and single-slot settings, is reproduced in
+`config/systemd/ollama.service.d/override.conf`.
 
 Why it matters — KV cache cost is driven by attention shape, not parameter count
 (48 layers x 4 KV heads x 256 x 2B = **96 KiB/token** at f16):
@@ -154,7 +178,7 @@ even with a 245,760-token budget it compacted at 8K and the big window never
 reached the conversation. Worse, the summarizer is
 `ChatSummary([weak_model, main_model])` and we set weak == main, so every
 compaction was a full 30b inference. `bot` now passes
-`--max-chat-history-tokens 65536` (override with `BOT_HISTORY_TOKENS`), which is
+`--max-chat-history-tokens 131072` (override with `BOT_HISTORY_TOKENS`), which is
 both smarter (real history instead of a lossy summary) and faster (fewer stalls).
 
 **Memory is a file plus a convention.** `bot` auto-pins `CONVENTIONS.md` and

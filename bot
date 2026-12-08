@@ -64,7 +64,10 @@ done
 # weak == main, so every compaction is a full 30b inference at 7-24 tok/s.
 # Raising this makes the bot both smarter (real history, not a lossy summary)
 # and faster (far fewer summarization stalls). Override with BOT_HISTORY_TOKENS.
-HISTORY_TOKENS="${BOT_HISTORY_TOKENS:-65536}"
+# 131072 since 2026-12-07: the box is dedicated to bot, and history is appended
+# at the END of the prompt, so a longer history costs only the delta in prefill
+# (Ollama reuses the KV prefix). Compaction, by contrast, invalidates it.
+HISTORY_TOKENS="${BOT_HISTORY_TOKENS:-131072}"
 
 # --- persistent per-project context ----------------------------------------
 # Aider has no memory feature; --read is the sanctioned stand-in -- a read-only
