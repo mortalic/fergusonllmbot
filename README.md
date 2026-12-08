@@ -77,6 +77,18 @@ run tests and iterate on its own.
   OLLAMA_API_BASE=http://100.115.55.31:11434 bot   # use the tailnet IP if no MagicDNS
   ```
 - **Default model**: `export BOT_MODEL=ollama_chat/qwen2.5-coder:7b`
+- **Repo map budget** (default 16,384 tokens, override with `BOT_MAP_TOKENS`):
+  Aider never shows the model the whole working tree. It shows a *repo map*, a
+  tree-sitter summary of every tracked file ranked by relevance, and the model
+  asks for the files it wants in full (auto-approved under `BOT_YOLO`). Aider's
+  own default map is 1,024 tokens, sized for 8K-context models; against our
+  245K input budget that is under half a percent of the window, so the model
+  saw only a sliver of a mid-size repo and did not know what to ask for. 16K is
+  a near-complete map of a small-to-medium repo and is what makes `bot` behave
+  most like Claude Code "seeing the folder". Each map refresh (a file changed)
+  re-prefills everything after it in the prompt, so very large values cost
+  time per turn. `BOT_MAP_TOKENS=0` disables the map; `/add .` in a session
+  puts every tracked file in the chat instead (fits up to ~1 MB of source).
 - **Context size**: `qwen3-coder:30b` runs at **262,144 tokens — the model's full
   architectural maximum**. Two files must move together (see below):
   `num_ctx` in `config/aider.model.settings.yml` and `max_input_tokens` in

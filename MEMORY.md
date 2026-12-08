@@ -18,8 +18,15 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
 - Context is baked into the `qwen3-coder:30b-262k` tag so the server is
   authoritative and every client shares one resident load. Two tags of the same
   weights count as two models to Ollama's scheduler and evict each other.
+- The 7b model now uses itself as weak model, because qwen2.5-coder:1.5b produced word salad
+  on both GPU and CPU while the 7b was fine; likely the server-wide q4_0 KV cache is too lossy
+  for a model with 2 KV heads.
 - memory-sync runs in a temp-dir sandbox with `--no-git`, because under `--yes`
   the 30b emitted an edit to `scripts/memory-sync` itself and Aider applied it.
+- `bot` passes `--map-tokens 16384` (BOT_MAP_TOKENS) because Aider's 1,024-token
+  default repo map, sized for 8K models, left the 30b blind to most of any
+  mid-size repo at 245K input. The map is how Aider "sees the folder"; the model
+  only gets full files it asks for, auto-approved under BOT_YOLO.
 
 ## Gotchas
 
@@ -33,6 +40,12 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
   running CPU-only, ~100x slower, with no error. Restart ollama. A systemd
   drop-in now orders it after akmods.
 - Aider caps `max_chat_history_tokens` at 8192 regardless of budget; `bot`
-  passes 65536 explicitly or the big window never reaches the conversation.
+  passes 131072 explicitly or the big window never reaches the conversation.
+- Ollama's renderer leaves a trailing assistant message open, so continuation works
+  when supports_assistant_prefill: true is set in the metadata file.
 
 ## Conventions
+
+- A bot session on the laptop stopped with Aider's token-limit warning: "Output tokens: ~7,228 of 8,192 -- possibly exceeded output limit!" with
+  only ~9K of input used. The reply, not the window, hit the cap; Aider does
+  not resume a truncated reply, so edits in the tail were lost.
