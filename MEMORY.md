@@ -30,6 +30,13 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
 
 ## Gotchas
 
+- Aider sends its edit-format tutorial (get_factorial / mathweb/flask/app.py) as
+  fake chat turns; the 30b mistook them for the real conversation and asked for
+  a file that does not exist. Settings now use examples_as_sys_msg: true. If the
+  model ever mentions mathweb/flask/app.py, it is confused, not reading your repo.
+- Aider reads a multi-line paste as ONE input. Pasting several slash commands
+  runs only the first, with the rest as its arguments. Enter them one at a time.
+
 - Aider replaces a model's settings wholesale from `--model-settings-file`; it
   does not merge. Omitting `max_tokens` once dropped Ollama to num_predict=128.
 - `~/.aider.conf.yml` keys that `bot` does not override still apply. A stale

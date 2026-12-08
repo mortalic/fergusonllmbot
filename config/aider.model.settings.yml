@@ -56,6 +56,14 @@
 - name: ollama_chat/qwen3-coder:30b-262k
   edit_format: diff            # constrain edits to diffs => far more reliable on local models
   use_repo_map: true
+  # Aider's edit-format tutorial is a few-shot example conversation about
+  # changing get_factorial() in mathweb/flask/app.py. By default it is sent as
+  # fake user/assistant turns, and on 2026-12-08 the 30b mistook it for the real
+  # conversation: it asked for "mathweb/flask/app.py" in a repo that has no such
+  # file, and /add then created an empty one. examples_as_sys_msg folds the
+  # example into the system prompt under "# Example conversations", which is
+  # what Aider itself does for the deepseek family for the same reason.
+  examples_as_sys_msg: true
   # NOT a typo -- the weak model is deliberately the SAME model as the main one.
   #
   # Ollama's scheduler admits a model based on free GPU memory, not system RAM.
@@ -77,6 +85,7 @@
 - name: ollama_chat/qwen2.5-coder:7b
   edit_format: diff
   use_repo_map: true
+  examples_as_sys_msg: true   # see the 30b entry
   # Was qwen2.5-coder:1.5b. On 2026-12-07 the 1.5b produced word salad on both
   # GPU and CPU ("There is 122 months months have 915 days") while the 7b was
   # fine, so its commit messages were garbage. Likely cause: the server-wide
