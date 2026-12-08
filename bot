@@ -7,6 +7,8 @@
 #   bot                       # start the agent in this repo (default model: qwen3-coder:30b-262k)
 #   bot path/to/file.py       # start with files added to the chat
 #   bot -m ollama_chat/qwen2.5-coder:7b   # use a faster model for this run
+#   BOT_YOLO=1 bot            # unattended: auto-approve files AND shell commands
+#   BOT_YOLO=2 bot            # unattended edits, but never run shell commands
 #
 # Override the Ollama endpoint (e.g. if MagicDNS isn't set up, use the tailnet IP):
 #   OLLAMA_API_BASE=http://100.115.55.31:11434 bot
@@ -69,6 +71,18 @@ done
 # (Ollama reuses the KV prefix). Compaction, by contrast, invalidates it.
 HISTORY_TOKENS="${BOT_HISTORY_TOKENS:-131072}"
 
+# --- yolo mode -------------------------------------------------------------
+# BOT_YOLO=1 is the equivalent of copilot --yolo / Claude Code bypassPermissions:
+# Aider stops asking before adding files, creating files, or running the shell
+# commands the model proposes. Aider still auto-commits every edit, so anything
+# it does is one `git revert` away. BOT_YOLO=2 is the same but keeps the shell
+# safety net: edits are unattended, suggested shell commands are not run.
+YOLO_ARGS=()
+case "${BOT_YOLO:-0}" in
+  1) YOLO_ARGS=(--yes-always);;
+  2) YOLO_ARGS=(--yes-always --no-suggest-shell-commands);;
+esac
+
 # --- persistent per-project context ----------------------------------------
 # Aider has no memory feature; --read is the sanctioned stand-in -- a read-only
 # file pinned into every request. We auto-pin these when the project has them.
@@ -80,7 +94,7 @@ for ctx in CONVENTIONS.md MEMORY.md; do
 done
 
 set -- --model-settings-file "$SETTINGS" --model-metadata-file "$METADATA" \
-       ${READ_ARGS+"${READ_ARGS[@]}"} "$@"
+       ${READ_ARGS+"${READ_ARGS[@]}"} ${YOLO_ARGS+"${YOLO_ARGS[@]}"} "$@"
 if [ "$want_history" -eq 1 ]; then
   set -- --max-chat-history-tokens "$HISTORY_TOKENS" "$@"
 fi

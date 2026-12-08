@@ -43,9 +43,32 @@ cd ~/code/some-project
 bot                                   # start the agent (default: qwen3-coder:30b-262k)
 bot src/app.py src/util.py            # start with files in the chat
 bot -m ollama_chat/qwen2.5-coder:7b   # faster model for simple stuff
+BOT_YOLO=1 bot                        # unattended: auto-approve files AND shell commands
+BOT_YOLO=2 bot                        # unattended edits, but never run shell commands
 ```
 
 Inside the session: `/add <file>`, `/drop`, `/model <name>`, `/run <cmd>`, `/undo`, `/help`.
+
+Any other flag is passed straight through to Aider, so `bot --yes-always` also works.
+
+### Yolo mode (`BOT_YOLO`)
+
+The equivalent of `copilot --yolo` or Claude Code's `bypassPermissions`.
+Aider has no permission system to bypass; it has confirmation prompts, and
+`--yes-always` answers every one of them "yes": adding files the model asks
+for, creating new files, and **running the shell commands the model suggests**.
+
+| `BOT_YOLO` | Aider flags                                 | Runs model's shell commands |
+|------------|---------------------------------------------|-----------------------------|
+| unset / 0  | none (interactive, the default)             | asks first                  |
+| `1`        | `--yes-always`                              | yes, unattended             |
+| `2`        | `--yes-always --no-suggest-shell-commands`  | never offered               |
+
+The safety net is git: Aider auto-commits every edit it makes, so an
+unattended run is a chain of small commits you can inspect with `git log` and
+undo with `git revert` or `/undo`. There is no sandbox. Use `2` on a repo with
+a test suite you do not want run blindly; use `1` when you want the model to
+run tests and iterate on its own.
 
 ## Configuration
 
