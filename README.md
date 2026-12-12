@@ -18,7 +18,7 @@ with local models — it constrains the model to diff-based edits) pointed at th
 
 - `bot` — launcher: sets the Ollama endpoint + model, then runs `aider` in your cwd.
 - `config/aider.model.settings.yml` — per-model settings (notably `num_ctx`).
-- `config/ollama/*.Modelfile` — the `-262k` model tag; makes the server authoritative for context.
+- `config/ollama/*.Modelfile` — the `-262k` and `-16k` model tags; make the server authoritative for context.
 - `install.sh` — one-shot setup (uv + aider + the `bot` command). **No Python venv to manage.**
 
 ## Install (per laptop)
@@ -61,14 +61,34 @@ for, creating new files, and **running the shell commands the model suggests**.
 | `BOT_YOLO` | Aider flags                                 | Runs model's shell commands |
 |------------|---------------------------------------------|-----------------------------|
 | unset / 0  | none (interactive, the default)             | asks first                  |
-| `1`        | `--yes-always`                              | yes, unattended             |
+| `1`        | `--yes-always`, via `aider_yolo.py`         | yes, unless it matches `BOT_DENY` |
 | `2`        | `--yes-always --no-suggest-shell-commands`  | never offered               |
+
+**Why `aider_yolo.py` exists (2026-12-12).** `--yes-always` on its own does *not*
+run shell commands. "Run shell command?" is the one Aider prompt flagged
+`explicit_yes_required`, and `io.confirm_ask` answers it **"no"** under
+`--yes-always`, printing nothing. So a `BOT_YOLO=1` session that proposed
+`git push` or `pytest` looked like it ran it and never did. `bot` now launches
+Aider through `aider_yolo.py` (on the Python of Aider's own uv tool env, nothing
+to install), which answers that prompt "yes" and refuses only commands matching
+`BOT_DENY`. The default denies anything that needs root or a password:
+`sudo`, `su`, `doas`, `pkexec`, `run0`. A refused block is printed with
+`BOT_DENY` in the message; run it yourself. Override with a Python regex, e.g.
+`BOT_DENY='sudo|rm -rf|git push --force'`, or `BOT_DENY=''` to refuse nothing.
+Command output is added to the chat (Aider's own yes-always behaviour), so the
+model sees test results and push errors and can iterate.
 
 The safety net is git: Aider auto-commits every edit it makes, so an
 unattended run is a chain of small commits you can inspect with `git log` and
 undo with `git revert` or `/undo`. There is no sandbox. Use `2` on a repo with
 a test suite you do not want run blindly; use `1` when you want the model to
 run tests and iterate on its own.
+
+**Pushing to GitHub.** The command runs as you, in your shell, so it needs the
+credentials your shell has. On each laptop: `gh auth login` then
+`gh auth setup-git` (installs `gh` as git's credential helper for HTTPS remotes).
+In an interactive session you can also push yourself without leaving Aider:
+`/git push`, or `/run git push`.
 
 ## Configuration
 

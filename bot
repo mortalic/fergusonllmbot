@@ -9,6 +9,7 @@
 #   bot -m ollama_chat/qwen2.5-coder:7b   # use a faster model for this run
 #   BOT_YOLO=1 bot            # unattended: auto-approve files AND shell commands
 #   BOT_YOLO=2 bot            # unattended edits, but never run shell commands
+#   BOT_DENY='sudo|rm -rf' BOT_YOLO=1 bot   # regex of commands yolo must refuse (default: sudo/su/doas/pkexec/run0)
 #   BOT_MAP_TOKENS=32768 bot  # bigger repo map (default 16384; Aider's own default is 1024)
 #
 # Override the Ollama endpoint (e.g. if MagicDNS isn't set up, use the tailnet IP):
@@ -95,9 +96,25 @@ MAP_TOKENS="${BOT_MAP_TOKENS:-16384}"
 # commands the model proposes. Aider still auto-commits every edit, so anything
 # it does is one `git revert` away. BOT_YOLO=2 is the same but keeps the shell
 # safety net: edits are unattended, suggested shell commands are not run.
+#
+# Aider's --yes-always alone does NOT run shell commands: "Run shell command?" is
+# the one prompt it answers "no" to under --yes-always (explicit_yes_required in
+# aider/io.py), silently, so a proposed `git push` or test run never happened.
+# For BOT_YOLO=1 we therefore launch Aider through aider_yolo.py, which answers
+# that prompt "yes" unless the command matches BOT_DENY (default: sudo, su,
+# doas, pkexec, run0 -- anything that needs a password or root). The shim runs
+# on the Python of Aider's own uv tool env, so there is still nothing to install.
 YOLO_ARGS=()
+LAUNCHER=(aider)
 case "${BOT_YOLO:-0}" in
-  1) YOLO_ARGS=(--yes-always);;
+  1) YOLO_ARGS=(--yes-always)
+     AIDER_PY="$(dirname "$(readlink -f "$(command -v aider)")")/python"
+     if [ -x "$AIDER_PY" ]; then
+       LAUNCHER=("$AIDER_PY" "$REPO_DIR/aider_yolo.py")
+     else
+       echo "warning: can't find Aider's python next to $(command -v aider);" >&2
+       echo "         BOT_YOLO=1 will edit unattended but Aider will skip shell commands" >&2
+     fi;;
   2) YOLO_ARGS=(--yes-always --no-suggest-shell-commands);;
 esac
 
@@ -123,4 +140,4 @@ if [ "$want_default_model" -eq 1 ]; then
   set -- --model "$DEFAULT_MODEL" "$@"
 fi
 
-exec aider "$@"
+exec "${LAUNCHER[@]}" "$@"

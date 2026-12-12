@@ -56,3 +56,16 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
 - A bot session on the laptop stopped with Aider's token-limit warning: "Output tokens: ~7,228 of 8,192 -- possibly exceeded output limit!" with
   only ~9K of input used. The reply, not the window, hit the cap; Aider does
   not resume a truncated reply, so edits in the tail were lost.
+- Aider's default --map-tokens is 1024, sized for 8K-context models. At a
+  245,760-token input budget that is under half a percent of the window,
+  so the model saw only a sliver of a mid-size repo and did not know which
+  files to ask for. 16384 is a near-complete map of a small-to-medium repo
+  and is the closest Aider gets to Claude Code's view of the working tree.
+  An explicit --map-tokens on the command line still wins; BOT_MAP_TOKENS=0
+  disables the map.
+- BOT_YOLO=1 runs Aider through aider_yolo.py, not bare --yes-always: Aider's
+  "Run shell command?" prompt is explicit_yes_required and --yes-always answers
+  it "no" silently (found 2026-12-12 when a yolo session never ran `git push`).
+  The shim answers yes unless the block matches BOT_DENY (default sudo/su/
+  doas/pkexec/run0). BOT_YOLO=2 adds --no-suggest-shell-commands so no shell
+  command is ever offered. Aider has prompts, not a permission system.
