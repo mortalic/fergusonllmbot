@@ -33,6 +33,9 @@ REPO_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 chmod +x "$REPO_DIR/bot"
 ln -sf "$REPO_DIR/bot" "$LOCAL_BIN/bot"
 echo "==> Linked $LOCAL_BIN/bot -> $REPO_DIR/bot"
+chmod +x "$REPO_DIR/scripts/update-all"
+ln -sf "$REPO_DIR/scripts/update-all" "$LOCAL_BIN/update-all"
+echo "==> Linked $LOCAL_BIN/update-all -> $REPO_DIR/scripts/update-all"
 
 # 4) PATH check -------------------------------------------------------------
 case ":$PATH:" in

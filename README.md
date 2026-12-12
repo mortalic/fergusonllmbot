@@ -201,6 +201,39 @@ and waits up to 2 min for `nvidia-smi` to answer; the reference copy is
 flags a resident model with 0 GiB VRAM, which is the symptom. Fix on the spot:
 `sudo systemctl restart ollama`.
 
+## Updating the box: `scripts/update-all`
+
+One command for everything, in the right order, with a reboot verdict at the end:
+
+```bash
+scripts/update-all                      # dnf, flatpak, firmware, aider, ollama, models
+scripts/update-all --skip-models        # metered connection
+scripts/update-all --only ollama,models # just the LLM stack
+scripts/update-all --dry-run            # show what would run
+```
+
+Why a script instead of Discover plus `ollama pull`:
+
+- **The NVIDIA driver trap.** A driver upgrade leaves the old kernel module
+  loaded under new userspace libraries. `dnf needs-restarting` says no reboot is
+  needed, but `nvidia-smi` fails with "Driver/library version mismatch" and
+  Ollama will come back CPU-only if it restarts before the reboot (seen
+  2026-12-09). The summary compares `/sys/module/nvidia/version` with the
+  installed `xorg-x11-drv-nvidia` and says REBOOT NEEDED when they differ.
+- **Derived tags go stale.** `qwen3-coder:30b-262k` shares blobs with
+  `qwen3-coder:30b`; after a pull of the base it still points at the old weights
+  until `ollama create` runs again. The script rebuilds any tag listed in its
+  `DERIVED` table whose base digest changed, then restarts `ollama-preload` so
+  the new weights are what is resident. Add a line to `DERIVED` for every new
+  Modelfile in `config/ollama/`.
+- **Ollama is not an RPM.** It was installed with the official installer into
+  `/usr/local/bin`, so nothing else updates it. The script compares the running
+  version with the latest GitHub release and reruns the installer only when
+  they differ. The installer restarts `ollama.service`; our drop-ins survive and
+  the preload reloads the 30b, so expect a 1-2 minute cold load.
+
+Output is also appended to `~/.local/state/fergusonllmbot/update-all.log`.
+
 ## Memory and compaction
 
 Aider has **no memory feature and no scheduler**, and Ollama is a stateless

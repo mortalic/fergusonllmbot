@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+#
+# update-all — bring this laptop fully up to date, Ollama and its models included.
+#
+# Steps, in order (each can be skipped with a flag):
+#   system    sudo dnf upgrade --refresh         RPMs: kernel, KDE, NVIDIA driver, ...
+#   flatpak   flatpak update                     Flathub apps (user + system installs)
+#   firmware  fwupdmgr refresh/update            BIOS and device firmware (often nothing)
+#   aider     uv self update; uv tool upgrade    the agent behind `bot`
+#   ollama    official installer, only if a newer release exists
+#   models    ollama pull every local model, then rebuild the repo's derived
+#             tags (config/ollama/*.Modelfile) if their base weights changed
+#
+# Ends with a reboot verdict. dnf's own `needs-restarting` misses one case that
+# matters on this box: an NVIDIA driver upgrade leaves the OLD kernel module
+# loaded with NEW userspace libraries, so nvidia-smi fails with a
+# "Driver/library version mismatch" until the next boot, and Ollama will come
+# back CPU-only if it restarts before then. This script checks for that too.
+#
+# Usage:
+#   scripts/update-all                 # everything
+#   scripts/update-all --skip-models   # e.g. on a metered connection
+#   scripts/update-all --only ollama,models
+#   scripts/update-all --dry-run       # print what would run
+#
+# Notes:
+#   - Ollama's installer restarts ollama.service. The drop-ins in
+#     /etc/systemd/system/ollama.service.d/ survive (the installer rewrites only
+#     the main unit), and ollama-preload.service (PartOf=ollama.service) reloads
+#     the 30b afterwards, so expect a 1-2 minute cold load, then normal service.
+#   - Pulling models does not evict the resident model. Rebuilding a derived tag
+#     and restarting the preload does, because OLLAMA_MAX_LOADED_MODELS=1.
+set -uo pipefail          # NOT -e: one failed step must not abort the rest
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BOT_REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+MODELFILE_DIR="$BOT_REPO/config/ollama"
+OLLAMA_BASE="${OLLAMA_API_BASE:-http://127.0.0.1:11434}"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/fergusonllmbot"
+LOG="$LOG_DIR/update-all.log"
+
+# Derived tags this repo owns: tag -> Modelfile. A derived tag shares blobs with
+# its FROM base, so after the base is pulled it must be re-created or it keeps
+# pointing at the old weights. Add a line here when you add a Modelfile.
+declare -A DERIVED=(
+  ["qwen3-coder:30b-262k"]="qwen3-coder-30b-262k.Modelfile"
+)
+
+# --- args -------------------------------------------------------------------
+ALL_STEPS=(system flatpak firmware aider ollama models)
+declare -A SKIP=()
+ONLY=""
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run)      DRY_RUN=1;;
+    --skip-*)       SKIP["${1#--skip-}"]=1;;
+    --only=*)       ONLY="${1#--only=}";;
+    --only)         shift; ONLY="${1:-}"; [ -n "$ONLY" ] || { echo "error: --only needs a value, e.g. --only ollama,models" >&2; exit 2; };;
+    -h|--help)      sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//' | head -n -1; exit 0;;
+    *)              echo "error: unknown argument: $1" >&2; exit 2;;
+  esac
+  shift
+done
+for s in "${!SKIP[@]}"; do
+  case " ${ALL_STEPS[*]} " in *" $s "*) ;; *) echo "error: unknown step in --skip-$s (steps: ${ALL_STEPS[*]})" >&2; exit 2;; esac
+done
+
+want() {
+  local step="$1"
+  [ -n "${SKIP[$step]:-}" ] && return 1
+  if [ -n "$ONLY" ]; then
+    case ",$ONLY," in *",$step,"*) return 0;; *) return 1;; esac
+  fi
+  return 0
+}
+
+# --- helpers ----------------------------------------------------------------
+BOLD=$'\e[1m'; DIM=$'\e[2m'; RED=$'\e[31m'; YEL=$'\e[33m'; GRN=$'\e[32m'; RST=$'\e[0m'
+section() { printf '\n%s==> %s%s\n' "$BOLD" "$*" "$RST"; }
+log()     { printf '    %s\n' "$*"; }
+warn()    { printf '    %s!! %s%s\n' "$YEL" "$*" "$RST"; }
+fail()    { printf '    %sFAILED: %s%s\n' "$RED" "$*" "$RST"; FAILED+=("$*"); }
+FAILED=()
+NOTES=()
+
+# run CMD...  -> prints the command; executes it unless --dry-run
+run() {
+  printf '    %s$ %s%s\n' "$DIM" "$*" "$RST"
+  [ "$DRY_RUN" -eq 1 ] && return 0
+  "$@"
+}
+
+ollama_up() { curl -fsS --max-time 5 "$OLLAMA_BASE/api/version" >/dev/null 2>&1; }
+
+# "NAME ID SIZE MODIFIED" -> prints "name id" per model
+model_table() { ollama list 2>/dev/null | awk 'NR>1 && NF {print $1, $2}'; }
+
+# --- preamble ---------------------------------------------------------------
+mkdir -p "$LOG_DIR"
+exec > >(tee -a "$LOG") 2>&1
+printf '\n%s===== update-all %s on %s =====%s\n' "$BOLD" "$(date '+%F %T')" "$(hostname)" "$RST"
+[ "$DRY_RUN" -eq 1 ] && warn "dry run: nothing will be changed"
+
+if [ "$DRY_RUN" -eq 0 ] && { want system || want firmware || want ollama; }; then
+  sudo -v || { echo "error: sudo required" >&2; exit 1; }
+fi
+
+# --- 1. system packages -----------------------------------------------------
+if want system; then
+  section "System packages (dnf)"
+  KERNEL_BEFORE="$(rpm -q kernel --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort -V | tail -1)"
+  if run sudo dnf upgrade --refresh -y; then
+    KERNEL_AFTER="$(rpm -q kernel --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort -V | tail -1)"
+    [ "$KERNEL_BEFORE" != "$KERNEL_AFTER" ] && NOTES+=("new kernel installed: $KERNEL_AFTER (akmods will rebuild the NVIDIA module on next boot; Ollama waits for it)")
+  else
+    fail "dnf upgrade"
+  fi
+fi
+
+# --- 2. flatpak -------------------------------------------------------------
+if want flatpak; then
+  section "Flatpak apps"
+  if command -v flatpak >/dev/null; then
+    run flatpak update -y            || fail "flatpak update"
+    run flatpak uninstall --unused -y || warn "flatpak uninstall --unused returned nonzero (usually: nothing to remove)"
+  else
+    log "flatpak not installed; skipping"
+  fi
+fi
+
+# --- 3. firmware ------------------------------------------------------------
+if want firmware; then
+  section "Firmware (fwupd)"
+  if command -v fwupdmgr >/dev/null; then
+    run sudo fwupdmgr refresh --force || warn "fwupdmgr refresh failed (offline?)"
+    # exit 2 = nothing to do, which is the normal outcome
+    run sudo fwupdmgr update -y; rc=$?
+    if [ "$DRY_RUN" -eq 0 ]; then
+      case $rc in
+        0) NOTES+=("firmware was updated; it applies on the next reboot");;
+        2) log "no firmware updates";;
+        *) fail "fwupdmgr update (exit $rc)";;
+      esac
+    fi
+  else
+    log "fwupdmgr not installed; skipping"
+  fi
+fi
+
+# --- 4. aider ---------------------------------------------------------------
+if want aider; then
+  section "Aider (uv tool)"
+  if command -v uv >/dev/null; then
+    AIDER_BEFORE="$(aider --version 2>/dev/null | awk '{print $NF}')"
+    run uv self update                 || warn "uv self update failed (fine if uv came from a package manager)"
+    run uv tool upgrade aider-chat     || fail "uv tool upgrade aider-chat"
+    AIDER_AFTER="$(aider --version 2>/dev/null | awk '{print $NF}')"
+    if [ "$AIDER_BEFORE" != "$AIDER_AFTER" ]; then
+      log "aider $AIDER_BEFORE -> $AIDER_AFTER"
+      NOTES+=("aider upgraded $AIDER_BEFORE -> $AIDER_AFTER; re-check config/aider.model.settings.yml still loads (bot --show-model-warnings)")
+    else
+      log "aider $AIDER_AFTER (unchanged)"
+    fi
+  else
+    log "uv not installed; skipping (run install.sh)"
+  fi
+fi
+
+# --- 5. ollama binary -------------------------------------------------------
+OLLAMA_RESTARTED=0
+if want ollama; then
+  section "Ollama server"
+  if ! command -v ollama >/dev/null; then
+    log "ollama not installed here; skipping"
+  else
+    CUR="$(ollama --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+    RELEASE_JSON="$(curl -fsS --max-time 15 https://api.github.com/repos/ollama/ollama/releases/latest 2>/dev/null)"
+    LATEST="$(printf '%s' "$RELEASE_JSON" | grep -oE '"tag_name": *"v?[0-9]+\.[0-9]+\.[0-9]+"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+    if [ -z "$LATEST" ]; then
+      warn "could not read latest release from GitHub; skipping (rerun with --only=ollama later)"
+    elif [ "$CUR" = "$LATEST" ]; then
+      log "ollama $CUR is current"
+    else
+      log "ollama $CUR -> $LATEST"
+      TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+      if run curl -fsSL --max-time 60 https://ollama.com/install.sh -o "$TMP/install.sh"; then
+        # Official installer: replaces /usr/local/bin/ollama, rewrites the main
+        # unit, keeps our drop-ins, restarts ollama.service (-> preload reloads).
+        if run sh "$TMP/install.sh"; then
+          OLLAMA_RESTARTED=1
+          NOTES+=("ollama upgraded $CUR -> $LATEST; service restarted, 30b reloading via ollama-preload")
+        else
+          fail "ollama installer"
+        fi
+      else
+        fail "download ollama installer"
+      fi
+    fi
+  fi
+fi
+
+# --- 6. models --------------------------------------------------------------
+if want models; then
+  section "Ollama models"
+  if [ "$OLLAMA_RESTARTED" -eq 1 ]; then
+    log "waiting for the restarted server"
+    for _ in $(seq 1 24); do ollama_up && break; sleep 5; done
+  fi
+  if ! command -v ollama >/dev/null; then
+    log "ollama not installed here; skipping"
+  elif ! ollama_up; then
+    fail "ollama not answering at $OLLAMA_BASE; cannot update models"
+  else
+    declare -A ID_BEFORE=()
+    while read -r name id; do ID_BEFORE["$name"]="$id"; done < <(model_table)
+
+    # Pull everything we have. Derived tags (DERIVED, and any other local
+    # create) are not on the registry; the pull fails harmlessly and we say so.
+    for name in "${!ID_BEFORE[@]}"; do
+      if [ -n "${DERIVED[$name]:-}" ]; then
+        log "skip pull: $name (built locally from ${DERIVED[$name]})"
+        continue
+      fi
+      if ! run ollama pull "$name"; then
+        warn "pull failed: $name (a local-only tag, or offline)"
+      fi
+    done
+
+    declare -A ID_AFTER=()
+    while read -r name id; do ID_AFTER["$name"]="$id"; done < <(model_table)
+
+    changed=()
+    for name in "${!ID_BEFORE[@]}"; do
+      [ "${ID_BEFORE[$name]}" != "${ID_AFTER[$name]:-}" ] && changed+=("$name")
+    done
+    [ ${#changed[@]} -eq 0 ] && log "no model weights changed" || log "updated: ${changed[*]}"
+
+    # Rebuild derived tags whose base moved.
+    rebuilt=0
+    for tag in "${!DERIVED[@]}"; do
+      mf="$MODELFILE_DIR/${DERIVED[$tag]}"
+      [ -f "$mf" ] || { warn "missing Modelfile $mf for $tag"; continue; }
+      base="$(awk 'toupper($1)=="FROM"{print $2; exit}' "$mf")"
+      if [ -z "${ID_AFTER[$tag]:-}" ]; then
+        log "$tag does not exist yet; creating from $base"
+      elif [ "${ID_BEFORE[$base]:-}" = "${ID_AFTER[$base]:-}" ]; then
+        log "$tag: base $base unchanged, keeping"
+        continue
+      else
+        log "$tag: base $base changed, rebuilding"
+      fi
+      if run ollama create "$tag" -f "$mf"; then
+        rebuilt=1
+      else
+        fail "ollama create $tag"
+      fi
+    done
+
+    # The resident model is the OLD blob of the derived tag; reload it.
+    # (Not needed if the installer already restarted the service.)
+    if [ "$rebuilt" -eq 1 ] && [ "$OLLAMA_RESTARTED" -eq 0 ]; then
+      if systemctl list-unit-files ollama-preload.service >/dev/null 2>&1; then
+        run sudo systemctl restart ollama-preload.service || fail "restart ollama-preload"
+        NOTES+=("derived model tag rebuilt and reloaded; the KV cache was dropped")
+      else
+        NOTES+=("derived model tag rebuilt; restart whatever keeps it resident")
+      fi
+    fi
+  fi
+fi
+
+# --- verdict ----------------------------------------------------------------
+section "Summary"
+REBOOT=()
+
+if command -v dnf >/dev/null && [ "$DRY_RUN" -eq 0 ]; then
+  if ! sudo -n dnf needs-restarting -r >/dev/null 2>&1; then
+    REBOOT+=("dnf: core libraries or services updated since boot")
+  fi
+fi
+
+RUNNING_KERNEL="$(uname -r)"
+NEWEST_KERNEL="$(rpm -q kernel --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' 2>/dev/null | sort -V | tail -1)"
+[ -n "$NEWEST_KERNEL" ] && [ "$RUNNING_KERNEL" != "$NEWEST_KERNEL" ] && \
+  REBOOT+=("kernel: running $RUNNING_KERNEL, installed $NEWEST_KERNEL")
+
+if [ -r /sys/module/nvidia/version ]; then
+  NV_LOADED="$(cat /sys/module/nvidia/version)"
+  NV_USER="$(rpm -q xorg-x11-drv-nvidia --qf '%{VERSION}\n' 2>/dev/null)"
+  if [ -n "$NV_USER" ] && [ "$NV_LOADED" != "$NV_USER" ]; then
+    REBOOT+=("nvidia: kernel module $NV_LOADED but userspace $NV_USER (nvidia-smi will fail until reboot; do NOT restart ollama before then)")
+  fi
+fi
+
+if command -v ollama >/dev/null && ollama_up; then
+  VRAM="$(curl -fsS --max-time 5 "$OLLAMA_BASE/api/ps" | grep -oE '"size_vram":[0-9]+' | head -1 | cut -d: -f2)"
+  if [ -z "$VRAM" ]; then
+    log "ollama: up, no model resident yet (preload may still be loading)"
+  elif [ "$VRAM" = "0" ]; then
+    warn "ollama: model resident with 0 VRAM -> running CPU-only; sudo systemctl restart ollama"
+  else
+    log "ollama: model resident on GPU ($((VRAM / 1024 / 1024)) MiB VRAM)"
+  fi
+fi
+
+for n in "${NOTES[@]}";  do log "$n"; done
+for f in "${FAILED[@]}"; do printf '    %sFAILED: %s%s\n' "$RED" "$f" "$RST"; done
+
+if [ ${#REBOOT[@]} -gt 0 ]; then
+  printf '\n    %s%sREBOOT NEEDED%s\n' "$BOLD" "$YEL" "$RST"
+  for r in "${REBOOT[@]}"; do log "- $r"; done
+else
+  printf '\n    %sNo reboot needed.%s\n' "$GRN" "$RST"
+fi
+log "log: $LOG"
+
+[ ${#FAILED[@]} -eq 0 ]
