@@ -1,0 +1,14 @@
+# Ollama Modelfile: qwen2.5-coder:7b with a 16,384-token context BAKED IN.
+#
+# Same idea as qwen3-coder-30b-262k.Modelfile: the server is authoritative for
+# num_ctx, so a client that sends none still gets 16K instead of Ollama's 2048
+# default. Weights are shared with qwen2.5-coder:7b (same blobs) -- no extra disk.
+#
+# This tag predates the repo (built by hand in mid-2025); the Modelfile was
+# recovered from `ollama show qwen2.5-coder:7b-16k --modelfile` so update-all can
+# rebuild it when the base is re-pulled.
+#
+# Create / refresh on nathan-legion:
+#   ollama create qwen2.5-coder:7b-16k -f config/ollama/qwen2.5-coder-7b-16k.Modelfile
+FROM qwen2.5-coder:7b
+PARAMETER num_ctx 16384

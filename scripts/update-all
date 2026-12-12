@@ -44,6 +44,7 @@ LOG="$LOG_DIR/update-all.log"
 # pointing at the old weights. Add a line here when you add a Modelfile.
 declare -A DERIVED=(
   ["qwen3-coder:30b-262k"]="qwen3-coder-30b-262k.Modelfile"
+  ["qwen2.5-coder:7b-16k"]="qwen2.5-coder-7b-16k.Modelfile"
 )
 
 # --- args -------------------------------------------------------------------
@@ -122,8 +123,13 @@ fi
 if want flatpak; then
   section "Flatpak apps"
   if command -v flatpak >/dev/null; then
-    run flatpak update -y            || fail "flatpak update"
-    run flatpak uninstall --unused -y || warn "flatpak uninstall --unused returned nonzero (usually: nothing to remove)"
+    # Split by installation so neither half asks polkit for a password: sudo is
+    # already cached from dnf for the system install, and the user install
+    # needs no privilege. Plain `flatpak update` prompts polkit twice (metadata
+    # and appstream) and fails the step on a mistyped password.
+    run sudo flatpak update -y --system || fail "flatpak update --system"
+    run flatpak update -y --user        || fail "flatpak update --user"
+    run sudo flatpak uninstall --unused -y --system || warn "flatpak uninstall --unused returned nonzero (usually: nothing to remove)"
   else
     log "flatpak not installed; skipping"
   fi
