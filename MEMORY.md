@@ -69,3 +69,11 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
   The shim answers yes unless the block matches BOT_DENY (default sudo/su/
   doas/pkexec/run0). BOT_YOLO=2 adds --no-suggest-shell-commands so no shell
   command is ever offered. Aider has prompts, not a permission system.
+- BOT_YOLO=1 now actually runs shell commands (except sudo) because Aider's --yes-always
+  does not run suggested shell commands: "Run shell command?" is the one
+  prompt flagged explicit_yes_required and io.confirm_ask answers it "no" under
+  --yes-always without printing anything. A yolo session that proposed
+  `git push` or a test run looked like it ran it and never did.
+- Run flatpak update per installation (sudo --system, then --user). Plain
+  `flatpak update` asks polkit for a password twice and fails the step on
+  a typo; sudo is already cached from the dnf step.
