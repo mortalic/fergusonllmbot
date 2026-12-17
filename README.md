@@ -45,7 +45,14 @@ bot src/app.py src/util.py            # start with files in the chat
 bot -m ollama_chat/qwen2.5-coder:7b   # faster model for simple stuff
 BOT_YOLO=1 bot                        # unattended: auto-approve files AND shell commands
 BOT_YOLO=2 bot                        # unattended edits, but never run shell commands
+BOT_PUSH_EVERY=5 bot                  # commit strays + push the branch every 5 min (default 10)
+BOT_BRANCH=fix-login bot              # work on this branch (created off the default branch if new)
+BOT_BRANCH=0 BOT_PUSH_EVERY=0 bot     # old behaviour: no branching, no pushing
 ```
+
+In a git repo with an `origin` remote, `bot` fetches, starts a feature branch
+`bot/YYYYMMDD-HHMM` off the default branch, and commits and pushes on a cadence.
+See [Feature branch and push cadence](#feature-branch-and-push-cadence).
 
 Inside the session: `/add <file>`, `/drop`, `/model <name>`, `/run <cmd>`, `/undo`, `/help`.
 
@@ -84,11 +91,60 @@ undo with `git revert` or `/undo`. There is no sandbox. Use `2` on a repo with
 a test suite you do not want run blindly; use `1` when you want the model to
 run tests and iterate on its own.
 
-**Pushing to GitHub.** The command runs as you, in your shell, so it needs the
-credentials your shell has. On each laptop: `gh auth login` then
-`gh auth setup-git` (installs `gh` as git's credential helper for HTTPS remotes).
-In an interactive session you can also push yourself without leaving Aider:
-`/git push`, or `/run git push`.
+**Pushing to GitHub.** `bot` pushes the branch itself on a cadence (next
+section), and the model's own `git push` under `BOT_YOLO=1` works too. Either way
+the push runs as you, in your shell, so it needs the credentials your shell has.
+On each laptop: `gh auth login` then `gh auth setup-git` (installs `gh` as
+git's credential helper for HTTPS remotes). In an interactive session you can
+also push yourself without leaving Aider: `/git push`, or `/run git push`.
+
+### Feature branch and push cadence
+
+Aider auto-commits every edit it makes but never pushes and never branches, so
+an unattended run used to pile commits onto whatever branch was checked out,
+and they existed only on that laptop until someone remembered to push. When the
+working directory is a git repo with an `origin` remote, `bot` now does three
+things around the Aider session:
+
+1. **Fetches origin and finds its default branch** (`origin/HEAD`, else
+   `main`/`master`).
+2. **Opens a feature branch.** If the default branch (or a detached HEAD) is
+   checked out, it creates `bot/YYYYMMDD-HHMM` from the default branch's tip:
+   origin's tip, or the local one when that is ahead of origin, so unpushed
+   local commits ride along. If you are already on some other branch it stays
+   there: you chose it. The local default branch is fast-forwarded to origin
+   while it is not checked out, so the next session starts from current code.
+   If uncommitted changes would be clobbered by the switch, `bot` stops with
+   an error instead of guessing.
+3. **Commits and pushes on a cadence.** Every `BOT_PUSH_EVERY` minutes
+   (default 10) and once more when Aider exits, a background loop commits
+   anything Aider left uncommitted (files written by the model's shell
+   commands under `BOT_YOLO`, your own edits) as a `bot: checkpoint` commit,
+   then runs `git push -u origin <branch>` if the branch has commits origin
+   lacks. The loop writes to `.git/bot-push.log` in the repo rather than the
+   terminal, so it cannot garble Aider's prompt; the last line and the branch
+   name are printed when `bot` exits, along with a `gh pr create` hint.
+   Nothing opens a pull request for you.
+
+| Variable          | Default   | Meaning |
+|-------------------|-----------|---------|
+| `BOT_BRANCH`      | unset     | unset: auto `bot/YYYYMMDD-HHMM` when on the default branch, else stay. `name`: switch to/create that branch. `0`: never touch branches. |
+| `BOT_PUSH_EVERY`  | `10`      | Minutes between checkpoint commit + push. `0` disables the loop and the exit-time push (branching still happens unless `BOT_BRANCH=0`). |
+
+Details worth knowing:
+
+- Pushes run with `GIT_TERMINAL_PROMPT=0`, so a missing credential helper fails
+  the push (logged, retried next tick) instead of hanging the loop on a hidden
+  password prompt.
+- Checkpoint commits use `--no-verify`, as Aider's own commits do by default,
+  and `git add -A` stages new files too. Keep secrets in `.gitignore`.
+- Aider's `/undo` only undoes Aider's own commits. After a checkpoint commit,
+  use `git revert`/`git reset` directly.
+- A checkpoint can land between Aider's `git add` and `git commit` for the same
+  files. Aider then reports "Unable to commit"; the edit is already in the
+  checkpoint commit, nothing is lost.
+- Not in a git repo, or no `origin` remote: none of this runs and `bot`
+  `exec`s Aider as before.
 
 ## Configuration
 

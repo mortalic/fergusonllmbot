@@ -11,6 +11,13 @@
 #   BOT_YOLO=2 bot            # unattended edits, but never run shell commands
 #   BOT_DENY='sudo|rm -rf' BOT_YOLO=1 bot   # regex of commands yolo must refuse (default: sudo/su/doas/pkexec/run0)
 #   BOT_MAP_TOKENS=32768 bot  # bigger repo map (default 16384; Aider's own default is 1024)
+#   BOT_PUSH_EVERY=5 bot      # commit strays + push the branch every 5 min (default 10; 0 = never)
+#   BOT_BRANCH=fix-login bot  # work on this branch (created from the default branch if new)
+#   BOT_BRANCH=0 bot          # stay on whatever branch is checked out
+#
+# In a git repo with an `origin` remote, bot fetches, starts a feature branch
+# bot/YYYYMMDD-HHMM off origin's default branch (unless you are already on a
+# non-default branch), and pushes on a cadence. See "git: feature branch" below.
 #
 # Override the Ollama endpoint (e.g. if MagicDNS isn't set up, use the tailnet IP):
 #   OLLAMA_API_BASE=http://100.115.55.31:11434 bot
@@ -118,6 +125,177 @@ case "${BOT_YOLO:-0}" in
   2) YOLO_ARGS=(--yes-always --no-suggest-shell-commands);;
 esac
 
+# --- git: feature branch + commit/push cadence -----------------------------
+# Aider auto-commits every edit it makes but never pushes and never branches, so
+# an unattended run piles commits onto whatever branch was checked out, and they
+# exist only on this laptop until someone remembers to push. When the working
+# directory is a git repo with an `origin` remote, bot now:
+#   1. fetches origin and finds its default branch (origin/HEAD, else main/master);
+#   2. if the default branch (or a detached HEAD) is checked out, starts a feature
+#      branch bot/YYYYMMDD-HHMM from the default branch's tip (origin's tip, or
+#      the local one when it is ahead of origin). An existing non-default branch
+#      is kept: you chose it. BOT_BRANCH=name forces a branch (created from the
+#      default branch if new); BOT_BRANCH=0 leaves branches alone. The local
+#      default branch is fast-forwarded to origin while it is not checked out, so
+#      the next session starts from current code;
+#   3. every BOT_PUSH_EVERY minutes (default 10; 0 disables) and once more when
+#      Aider exits, commits anything Aider left uncommitted (files written by the
+#      model's shell commands under BOT_YOLO, your own edits) as a
+#      "bot: checkpoint" commit and pushes the branch (`git push -u origin HEAD`).
+# The loop writes to .git/bot-push.log in the repo, never the terminal, so it
+# cannot garble Aider's prompt; the last line is printed when bot exits. Pushes
+# run with GIT_TERMINAL_PROMPT=0 so they fail instead of hanging on a password
+# prompt: set credentials up once (`gh auth login && gh auth setup-git`).
+# Checkpoint commits use --no-verify, as Aider's own commits do by default.
+# Caveats: `git add -A` stages new files, so keep secrets in .gitignore; Aider's
+# /undo only undoes Aider's own commits, so after a checkpoint use git directly.
+PUSH_EVERY="${BOT_PUSH_EVERY:-10}"
+case "$PUSH_EVERY" in
+  ''|*[!0-9]*) echo "error: BOT_PUSH_EVERY must be a whole number of minutes (0 disables)" >&2; exit 2;;
+esac
+GIT_ROOT=""; GIT_DIR_ABS=""; GIT_LOG=""; LOOP_PID=""
+if git rev-parse --show-toplevel >/dev/null 2>&1 && git remote get-url origin >/dev/null 2>&1; then
+  GIT_ROOT="$(git rev-parse --show-toplevel)"
+  GIT_DIR_ABS="$(git rev-parse --absolute-git-dir)"
+  GIT_LOG="$GIT_DIR_ABS/bot-push.log"
+fi
+
+git_default_branch() {
+  local ref b
+  if ref="$(git -C "$GIT_ROOT" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)"; then
+    echo "${ref#origin/}"; return 0
+  fi
+  for b in main master; do
+    if git -C "$GIT_ROOT" show-ref -q --verify "refs/remotes/origin/$b"; then echo "$b"; return 0; fi
+  done
+  return 1
+}
+
+bot_git_setup() {
+  local fetched=1 default current target base n
+  cd "$GIT_ROOT"
+  if ! git fetch -q --prune origin; then
+    echo "warning: git fetch origin failed (offline?); branching from local refs, pushes will retry" >&2
+    fetched=0
+  fi
+  if [ "$fetched" -eq 1 ] && ! git symbolic-ref -q refs/remotes/origin/HEAD >/dev/null; then
+    git remote set-head origin -a >/dev/null 2>&1 || true
+  fi
+  if ! default="$(git_default_branch)"; then
+    echo "warning: can't tell origin's default branch; staying on the current branch" >&2
+    cd - >/dev/null; return 0
+  fi
+  current="$(git symbolic-ref -q --short HEAD || true)"   # empty when HEAD is detached
+  case "${BOT_BRANCH-}" in
+    0)  cd - >/dev/null; return 0;;
+    "") if [ -z "$current" ] || [ "$current" = "$default" ]; then
+          target="bot/$(date +%Y%m%d-%H%M)"
+          # Another clone (or an earlier run this minute) may own that name already.
+          n=1
+          while git show-ref -q --verify "refs/heads/$target" \
+             || git show-ref -q --verify "refs/remotes/origin/$target"; do
+            n=$((n + 1)); target="bot/$(date +%Y%m%d-%H%M)-$n"
+          done
+        else
+          target="$current"
+        fi;;
+    *)  target="$BOT_BRANCH";;
+  esac
+  if [ "$target" != "$current" ]; then
+    if git show-ref -q --verify "refs/heads/$target"; then
+      base=""
+      git switch -q "$target"
+    else
+      base="origin/$default"
+      git show-ref -q --verify "refs/remotes/origin/$default" || base="$default"
+      # Already on the default branch and at or ahead of origin: branch from here so
+      # unpushed local commits ride along. Behind or diverged: branch from origin's tip.
+      if [ "$current" = "$default" ] && git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
+        base="$default"
+      fi
+      git switch -q -c "$target" --no-track "$base"
+    fi || {
+      echo "error: couldn't switch to branch '$target' (uncommitted changes in the way?)." >&2
+      echo "       Commit or stash them, or run BOT_BRANCH=0 bot to stay on '${current:-detached HEAD}'." >&2
+      exit 1
+    }
+    echo "bot: on branch $target${base:+ (from $base)}" >&2
+  fi
+  # Keep the local default branch current while it is not the one checked out.
+  if [ "$fetched" -eq 1 ] && [ "$(git symbolic-ref -q --short HEAD || true)" != "$default" ]; then
+    git fetch -q origin "$default:$default" 2>/dev/null || true
+  fi
+  cd - >/dev/null
+}
+
+# Commit whatever is uncommitted and push the branch. Prints one line per action;
+# callers send that to $GIT_LOG. Never fails the caller.
+bot_checkpoint() {
+  local branch now
+  cd "$GIT_ROOT" || return 0
+  now="$(date '+%F %T')"
+  branch="$(git symbolic-ref -q --short HEAD || true)"
+  [ -n "$branch" ] || { echo "$now skip: detached HEAD, nothing to push"; return 0; }
+  if [ -e "$GIT_DIR_ABS/index.lock" ]; then
+    echo "$now skip: index.lock present (Aider is mid-commit)"; return 0
+  fi
+  if [ -n "$(git status --porcelain)" ]; then
+    if git add -A && git commit -q --no-verify -m "bot: checkpoint $now"; then
+      echo "$now commit $(git rev-parse --short HEAD) bot: checkpoint"
+    else
+      echo "$now commit FAILED (will retry next tick)"
+    fi
+  fi
+  if ! git rev-parse -q --verify '@{u}' >/dev/null 2>&1 || [ -n "$(git rev-list '@{u}..HEAD' 2>/dev/null)" ]; then
+    if GIT_TERMINAL_PROMPT=0 git push -q -u origin "$branch" 2>&1; then
+      echo "$now pushed $branch @ $(git rev-parse --short HEAD) to origin"
+    else
+      echo "$now push FAILED for $branch (credentials? network?) -- will retry next tick"
+    fi
+  fi
+}
+
+bot_push_loop() {
+  exec >>"$GIT_LOG" 2>&1 </dev/null
+  local sleeper
+  trap 'kill "${sleeper:-}" 2>/dev/null; exit 0' TERM INT HUP
+  echo "$(date '+%F %T') push loop started: every $PUSH_EVERY min, pid $BASHPID"
+  while :; do
+    sleep "$((PUSH_EVERY * 60))" & sleeper=$!
+    wait "$sleeper" || true
+    bot_checkpoint || true
+  done
+}
+
+bot_cleanup() {
+  local status=$?
+  if [ -n "$LOOP_PID" ]; then
+    kill "$LOOP_PID" 2>/dev/null || true
+    wait "$LOOP_PID" 2>/dev/null || true
+    LOOP_PID=""
+  fi
+  if [ -n "$GIT_ROOT" ] && [ "$PUSH_EVERY" -gt 0 ]; then
+    bot_checkpoint >>"$GIT_LOG" 2>&1 || true
+    echo "bot: $(tail -n 1 "$GIT_LOG")" >&2
+    local branch
+    branch="$(git -C "$GIT_ROOT" symbolic-ref -q --short HEAD || true)"
+    if [ -n "$branch" ]; then
+      echo "bot: branch $branch; log in $GIT_LOG; open a PR with: gh pr create --fill --head $branch" >&2
+    fi
+  fi
+  exit "$status"
+}
+
+if [ -n "$GIT_ROOT" ]; then
+  bot_git_setup
+  if [ "$PUSH_EVERY" -gt 0 ]; then
+    : >"$GIT_LOG"
+    bot_push_loop &
+    LOOP_PID=$!
+  fi
+  trap bot_cleanup EXIT
+fi
+
 # --- persistent per-project context ----------------------------------------
 # Aider has no memory feature; --read is the sanctioned stand-in -- a read-only
 # file pinned into every request. We auto-pin these when the project has them.
@@ -140,4 +318,9 @@ if [ "$want_default_model" -eq 1 ]; then
   set -- --model "$DEFAULT_MODEL" "$@"
 fi
 
-exec "${LAUNCHER[@]}" "$@"
+# Not exec: bot_cleanup (final checkpoint + push, stop the loop) must run after
+# Aider exits. Without a git repo there is nothing to clean up and this is exec.
+if [ -z "$GIT_ROOT" ]; then
+  exec "${LAUNCHER[@]}" "$@"
+fi
+"${LAUNCHER[@]}" "$@"
