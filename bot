@@ -7,9 +7,10 @@
 #   bot                       # start the agent in this repo (default model: qwen3-coder:30b-262k)
 #   bot path/to/file.py       # start with files added to the chat
 #   bot -m ollama_chat/qwen2.5-coder:7b   # use a faster model for this run
-#   BOT_YOLO=1 bot            # unattended: auto-approve files AND shell commands
+#   bot                       # DEFAULT is yolo (BOT_YOLO=1): auto-approve files AND shell commands
+#   BOT_YOLO=0 bot            # interactive: Aider asks before adding files, creating files, running commands
 #   BOT_YOLO=2 bot            # unattended edits, but never run shell commands
-#   BOT_DENY='sudo|rm -rf' BOT_YOLO=1 bot   # regex of commands yolo must refuse (default: sudo/su/doas/pkexec/run0)
+#   BOT_DENY='sudo|rm -rf' bot   # regex of commands yolo must refuse (default: sudo/su/doas/pkexec/run0)
 #   BOT_MAP_TOKENS=32768 bot  # bigger repo map (default 16384; Aider's own default is 1024)
 #   BOT_PUSH_EVERY=5 bot      # commit strays + push the branch every 5 min (default 10; 0 = never)
 #   BOT_BRANCH=fix-login bot  # work on this branch (created from the default branch if new)
@@ -98,6 +99,9 @@ HISTORY_TOKENS="${BOT_HISTORY_TOKENS:-131072}"
 MAP_TOKENS="${BOT_MAP_TOKENS:-16384}"
 
 # --- yolo mode -------------------------------------------------------------
+# Default since 2026-12-17: BOT_YOLO=1. bot exists for unattended runs, and in
+# interactive mode a missed "Create new file?" prompt looks exactly like the
+# model silently doing nothing. BOT_YOLO=0 restores the prompts.
 # BOT_YOLO=1 is the equivalent of copilot --yolo / Claude Code bypassPermissions:
 # Aider stops asking before adding files, creating files, or running the shell
 # commands the model proposes. Aider still auto-commits every edit, so anything
@@ -113,7 +117,7 @@ MAP_TOKENS="${BOT_MAP_TOKENS:-16384}"
 # on the Python of Aider's own uv tool env, so there is still nothing to install.
 YOLO_ARGS=()
 LAUNCHER=(aider)
-case "${BOT_YOLO:-0}" in
+case "${BOT_YOLO:-1}" in
   1) YOLO_ARGS=(--yes-always)
      AIDER_PY="$(dirname "$(readlink -f "$(command -v aider)")")/python"
      if [ -x "$AIDER_PY" ]; then

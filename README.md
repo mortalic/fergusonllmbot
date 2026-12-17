@@ -40,10 +40,10 @@ If MagicDNS isn't enabled, use the tailnet IP (see below).
 
 ```bash
 cd ~/code/some-project
-bot                                   # start the agent (default: qwen3-coder:30b-262k)
+bot                                   # start the agent (default: qwen3-coder:30b-262k, yolo on)
 bot src/app.py src/util.py            # start with files in the chat
 bot -m ollama_chat/qwen2.5-coder:7b   # faster model for simple stuff
-BOT_YOLO=1 bot                        # unattended: auto-approve files AND shell commands
+BOT_YOLO=0 bot                        # interactive: Aider asks before file adds/creates and commands
 BOT_YOLO=2 bot                        # unattended edits, but never run shell commands
 BOT_PUSH_EVERY=5 bot                  # commit strays + push the branch every 5 min (default 10)
 BOT_BRANCH=fix-login bot              # work on this branch (created off the default branch if new)
@@ -60,15 +60,18 @@ Any other flag is passed straight through to Aider, so `bot --yes-always` also w
 
 ### Yolo mode (`BOT_YOLO`)
 
-The equivalent of `copilot --yolo` or Claude Code's `bypassPermissions`.
+The equivalent of `copilot --yolo` or Claude Code's `bypassPermissions`, and
+**the default since 2026-12-17** (`BOT_YOLO=1`). `bot` exists for unattended
+runs, and in interactive mode a missed "Create new file?" prompt looks exactly
+like the model silently doing nothing. Set `BOT_YOLO=0` for the prompts.
 Aider has no permission system to bypass; it has confirmation prompts, and
 `--yes-always` answers every one of them "yes": adding files the model asks
 for, creating new files, and **running the shell commands the model suggests**.
 
 | `BOT_YOLO` | Aider flags                                 | Runs model's shell commands |
 |------------|---------------------------------------------|-----------------------------|
-| unset / 0  | none (interactive, the default)             | asks first                  |
-| `1`        | `--yes-always`, via `aider_yolo.py`         | yes, unless it matches `BOT_DENY` |
+| `0`        | none (interactive)                          | asks first                  |
+| unset / `1` | `--yes-always`, via `aider_yolo.py` (default) | yes, unless it matches `BOT_DENY` |
 | `2`        | `--yes-always --no-suggest-shell-commands`  | never offered               |
 
 **Why `aider_yolo.py` exists (2026-12-12).** `--yes-always` on its own does *not*
