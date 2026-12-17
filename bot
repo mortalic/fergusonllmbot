@@ -305,7 +305,12 @@ fi
 # file pinned into every request. We auto-pin these when the project has them.
 # They stay READ-ONLY here on purpose: scripts/memory-sync opens MEMORY.md
 # editable when it is time to WRITE, which is the only place that should.
-READ_ARGS=()
+# config/CONVENTIONS.md is pinned in EVERY session: it tells the model it is in
+# Aider with a real repo, that edits need SEARCH/REPLACE blocks, and that git
+# commits and pushes are automatic. Without it the 30b, when asked to "save,
+# commit and push", decides it is "in a chat interface without repository
+# access" and writes files "as if", in a format Aider cannot apply (2026-12-17).
+READ_ARGS=(--read "$REPO_DIR/config/CONVENTIONS.md")
 for ctx in CONVENTIONS.md MEMORY.md; do
   [ -f "$ctx" ] && READ_ARGS+=(--read "$ctx")
 done

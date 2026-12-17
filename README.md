@@ -137,11 +137,14 @@ Details worth knowing:
   missing credential helper (HTTPS) or a passphrase-locked key with no
   `ssh-agent` (SSH) fails the push, logged and retried next tick, instead of
   hanging the loop on a hidden prompt.
-- The model does not know any of this exists. If you ask it to commit or push
-  it will say it has no repository access, which is true of the model and
-  irrelevant: Aider commits its edits and `bot` pushes. Don't ask it to; or
-  pin a `CONVENTIONS.md` in the project telling it so (`bot` passes that file
-  with `--read` automatically).
+- The model does not know any of this exists on its own. Asked to "save,
+  commit and push", the 30b decided it was "in a chat interface without
+  repository access" and wrote files "as if", in prose Aider cannot apply, so
+  nothing landed (2026-12-17). `bot` therefore pins `config/CONVENTIONS.md`
+  from this repo into every session: it tells the model it has the repo via
+  Aider, that only SEARCH/REPLACE blocks create files, and that commits and
+  pushes are automatic. A project's own `CONVENTIONS.md` is pinned as well.
+  Still: ask it for edits, not for commits.
 - Checkpoint commits use `--no-verify`, as Aider's own commits do by default,
   and `git add -A` stages new files too. Keep secrets in `.gitignore`.
 - Aider's `/undo` only undoes Aider's own commits. After a checkpoint commit,
