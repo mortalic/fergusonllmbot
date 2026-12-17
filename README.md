@@ -48,6 +48,7 @@ BOT_YOLO=2 bot                        # unattended edits, but never run shell co
 BOT_PUSH_EVERY=5 bot                  # commit strays + push the branch every 5 min (default 10)
 BOT_BRANCH=fix-login bot              # work on this branch (created off the default branch if new)
 BOT_BRANCH=0 BOT_PUSH_EVERY=0 bot     # old behaviour: no branching, no pushing
+BOT_ADD_ALL=1 bot                     # `/add .` at launch: every tracked file in the chat
 ```
 
 In a git repo with an `origin` remote, `bot` fetches, starts a feature branch
@@ -124,7 +125,9 @@ things around the Aider session:
    anything Aider left uncommitted (files written by the model's shell
    commands under `BOT_YOLO`, your own edits) as a `bot: checkpoint` commit,
    then runs `git push -u origin <branch>` if the branch has commits origin
-   lacks. The loop writes to `.git/bot-push.log` in the repo rather than the
+   lacks. At startup it also stages new files (`git add -A`, your `/git add .`)
+   so Aider counts them as tracked from the first turn: in the repo map, in
+   `/add .`, and in its own dirty commits. The loop writes to `.git/bot-push.log` in the repo rather than the
    terminal, so it cannot garble Aider's prompt; the last line and the branch
    name are printed when `bot` exits, along with a `gh pr create` hint.
    Nothing opens a pull request for you.
@@ -177,6 +180,11 @@ Details worth knowing:
   re-prefills everything after it in the prompt, so very large values cost
   time per turn. `BOT_MAP_TOKENS=0` disables the map; `/add .` in a session
   puts every tracked file in the chat instead (fits up to ~1 MB of source).
+- **Everything in the chat** (`BOT_ADD_ALL=1`, or `export` it to make it the
+  default): runs `/add .` at launch through Aider's `--load`, so the model has
+  every tracked file in full from the first turn and never has to ask. Right
+  for small repos; on a large one it eats the context budget and every turn
+  re-prefills it. Files staged at startup are included.
 - **Context size**: `qwen3-coder:30b` runs at **262,144 tokens — the model's full
   architectural maximum**. Two files must move together (see below):
   `num_ctx` in `config/aider.model.settings.yml` and `max_input_tokens` in

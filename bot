@@ -15,6 +15,7 @@
 #   BOT_PUSH_EVERY=5 bot      # commit strays + push the branch every 5 min (default 10; 0 = never)
 #   BOT_BRANCH=fix-login bot  # work on this branch (created from the default branch if new)
 #   BOT_BRANCH=0 bot          # stay on whatever branch is checked out
+#   BOT_ADD_ALL=1 bot         # run `/add .` at launch: every tracked file in the chat, not just the map
 #
 # In a git repo with an `origin` remote, bot fetches, starts a feature branch
 # bot/YYYYMMDD-HHMM off origin's default branch (unless you are already on a
@@ -158,7 +159,7 @@ PUSH_EVERY="${BOT_PUSH_EVERY:-10}"
 case "$PUSH_EVERY" in
   ''|*[!0-9]*) echo "error: BOT_PUSH_EVERY must be a whole number of minutes (0 disables)" >&2; exit 2;;
 esac
-GIT_ROOT=""; GIT_DIR_ABS=""; GIT_LOG=""; LOOP_PID=""
+GIT_ROOT=""; GIT_DIR_ABS=""; GIT_LOG=""; LOOP_PID=""; BOT_LOAD_FILE=""
 if git rev-parse --show-toplevel >/dev/null 2>&1 && git remote get-url origin >/dev/null 2>&1; then
   GIT_ROOT="$(git rev-parse --show-toplevel)"
   GIT_DIR_ABS="$(git rev-parse --absolute-git-dir)"
@@ -277,6 +278,7 @@ bot_push_loop() {
 
 bot_cleanup() {
   local status=$?
+  [ -n "${BOT_LOAD_FILE:-}" ] && rm -f "$BOT_LOAD_FILE"
   if [ -n "$LOOP_PID" ]; then
     kill "$LOOP_PID" 2>/dev/null || true
     wait "$LOOP_PID" 2>/dev/null || true
@@ -297,6 +299,10 @@ bot_cleanup() {
 if [ -n "$GIT_ROOT" ]; then
   bot_git_setup
   if [ "$PUSH_EVERY" -gt 0 ]; then
+    # `/git add .` for you: stage new files so Aider counts them as tracked (repo
+    # map, `/add .`, dirty commits). They would be committed at the first
+    # checkpoint tick anyway; staging now just makes them visible from turn one.
+    git -C "$GIT_ROOT" add -A 2>/dev/null || true
     : >"$GIT_LOG"
     bot_push_loop &
     LOOP_PID=$!
@@ -319,8 +325,25 @@ for ctx in CONVENTIONS.md MEMORY.md; do
   [ -f "$ctx" ] && READ_ARGS+=(--read "$ctx")
 done
 
+# --- BOT_ADD_ALL: `/add .` on launch -----------------------------------------
+# Puts every tracked file in the chat instead of relying on the repo map and the
+# model asking for files. Right for small repos (README: fits up to ~1 MB of
+# source); on big ones it burns the context budget and slows every turn. Aider
+# runs /commands from a file at launch via --load; a caller's own --load wins.
+LOAD_ARGS=()
+if [ "${BOT_ADD_ALL:-0}" != 0 ]; then
+  want_load=1
+  for a in "$@"; do case "$a" in --load|--load=*) want_load=0;; esac; done
+  if [ "$want_load" -eq 1 ]; then
+    BOT_LOAD_FILE="$(mktemp "${TMPDIR:-/tmp}/bot-load.XXXXXX")"
+    printf '/add .\n' >"$BOT_LOAD_FILE"
+    LOAD_ARGS=(--load "$BOT_LOAD_FILE")
+  fi
+fi
+
 set -- --model-settings-file "$SETTINGS" --model-metadata-file "$METADATA" \
-       ${READ_ARGS+"${READ_ARGS[@]}"} ${YOLO_ARGS+"${YOLO_ARGS[@]}"} "$@"
+       ${READ_ARGS+"${READ_ARGS[@]}"} ${YOLO_ARGS+"${YOLO_ARGS[@]}"} \
+       ${LOAD_ARGS+"${LOAD_ARGS[@]}"} "$@"
 if [ "$want_history" -eq 1 ]; then
   set -- --max-chat-history-tokens "$HISTORY_TOKENS" "$@"
 fi
