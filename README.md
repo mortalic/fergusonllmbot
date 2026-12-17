@@ -143,6 +143,15 @@ Details worth knowing:
   missing credential helper (HTTPS) or a passphrase-locked key with no
   `ssh-agent` (SSH) fails the push, logged and retried next tick, instead of
   hanging the loop on a hidden prompt.
+- **Edit format is `whole`, not `diff`, for the 30b (2026-12-17).** Under
+  `diff` (SEARCH/REPLACE blocks) the 30b answered a request for a new file with
+  the filename and a plain fenced block, which the diff coder cannot apply, and
+  Aider said nothing. The file never appeared, locally or on origin, and the
+  session looked like "it refuses to write files". It did this with a clean
+  prompt too. `whole` is the format the model produces on its own, and it
+  applied a new file and an edit to an existing file first time. Set in
+  `config/aider.model.settings.yml`; `--edit-format diff` on the command line
+  still overrides it if you want to experiment.
 - The model does not know any of this exists on its own. Asked to "save,
   commit and push", the 30b decided it was "in a chat interface without
   repository access" and wrote files "as if", in prose Aider cannot apply, so

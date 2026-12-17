@@ -54,7 +54,16 @@
 #     KV cache across turns that share a prefix, so only the delta is reprocessed.
 
 - name: ollama_chat/qwen3-coder:30b-262k
-  edit_format: diff            # constrain edits to diffs => far more reliable on local models
+  # whole, not diff, since 2026-12-17. Under "diff" (SEARCH/REPLACE blocks) the
+  # 30b answers a request for a new file with the filename and a plain fenced
+  # block, which the diff coder cannot apply, and Aider says nothing: the file
+  # never appears and the session looks like "it refuses to write files". It did
+  # this even with a clean prompt and the conventions file pinned. "whole" is
+  # exactly the format the model produces on its own (filename line, fenced
+  # block with the complete file), and it applied both a new file and an edit to
+  # an existing one first time. Cost: each edited file is re-emitted in full,
+  # so big files spend output tokens (max_tokens 16384 below).
+  edit_format: whole
   use_repo_map: true
   # Aider's edit-format tutorial is a few-shot example conversation about
   # changing get_factorial() in mathweb/flask/app.py. By default it is sent as
