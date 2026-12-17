@@ -133,9 +133,15 @@ things around the Aider session:
 
 Details worth knowing:
 
-- Pushes run with `GIT_TERMINAL_PROMPT=0`, so a missing credential helper fails
-  the push (logged, retried next tick) instead of hanging the loop on a hidden
-  password prompt.
+- Pushes run with `GIT_TERMINAL_PROMPT=0` and `ssh -o BatchMode=yes`, so a
+  missing credential helper (HTTPS) or a passphrase-locked key with no
+  `ssh-agent` (SSH) fails the push, logged and retried next tick, instead of
+  hanging the loop on a hidden prompt.
+- The model does not know any of this exists. If you ask it to commit or push
+  it will say it has no repository access, which is true of the model and
+  irrelevant: Aider commits its edits and `bot` pushes. Don't ask it to; or
+  pin a `CONVENTIONS.md` in the project telling it so (`bot` passes that file
+  with `--read` automatically).
 - Checkpoint commits use `--no-verify`, as Aider's own commits do by default,
   and `git add -A` stages new files too. Keep secrets in `.gitignore`.
 - Aider's `/undo` only undoes Aider's own commits. After a checkpoint commit,

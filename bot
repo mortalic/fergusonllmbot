@@ -144,8 +144,9 @@ esac
 #      "bot: checkpoint" commit and pushes the branch (`git push -u origin HEAD`).
 # The loop writes to .git/bot-push.log in the repo, never the terminal, so it
 # cannot garble Aider's prompt; the last line is printed when bot exits. Pushes
-# run with GIT_TERMINAL_PROMPT=0 so they fail instead of hanging on a password
-# prompt: set credentials up once (`gh auth login && gh auth setup-git`).
+# run with GIT_TERMINAL_PROMPT=0 and ssh BatchMode so they fail instead of hanging
+# on a password or passphrase prompt: set up credentials once (HTTPS: `gh auth
+# login && gh auth setup-git`; SSH: a key loaded in ssh-agent, or no passphrase).
 # Checkpoint commits use --no-verify, as Aider's own commits do by default.
 # Caveats: `git add -A` stages new files, so keep secrets in .gitignore; Aider's
 # /undo only undoes Aider's own commits, so after a checkpoint use git directly.
@@ -247,10 +248,13 @@ bot_checkpoint() {
     fi
   fi
   if ! git rev-parse -q --verify '@{u}' >/dev/null 2>&1 || [ -n "$(git rev-list '@{u}..HEAD' 2>/dev/null)" ]; then
-    if GIT_TERMINAL_PROMPT=0 git push -q -u origin "$branch" 2>&1; then
+    # No prompts in the background: HTTPS fails instead of asking for a password,
+    # SSH (BatchMode) fails instead of asking for a key passphrase. Both are logged.
+    if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+         git push -q -u origin "$branch" 2>&1; then
       echo "$now pushed $branch @ $(git rev-parse --short HEAD) to origin"
     else
-      echo "$now push FAILED for $branch (credentials? network?) -- will retry next tick"
+      echo "$now push FAILED for $branch (credentials, ssh-agent, network?) -- will retry next tick"
     fi
   fi
 }
