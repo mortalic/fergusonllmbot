@@ -42,13 +42,14 @@ If MagicDNS isn't enabled, use the tailnet IP (see below).
 cd ~/code/some-project
 bot                                   # start the agent (default: qwen3-coder:30b-262k, yolo on)
 bot src/app.py src/util.py            # start with files in the chat
-bot -m ollama_chat/qwen2.5-coder:7b   # faster model for simple stuff
+bot --model ollama_chat/qwen2.5-coder:7b   # faster model for simple stuff (not -m: in Aider that is --message)
 BOT_YOLO=0 bot                        # interactive: Aider asks before file adds/creates and commands
 BOT_YOLO=2 bot                        # unattended edits, but never run shell commands
 BOT_PUSH_EVERY=5 bot                  # commit strays + push the branch every 5 min (default 10)
 BOT_BRANCH=fix-login bot              # work on this branch (created off the default branch if new)
 BOT_BRANCH=0 BOT_PUSH_EVERY=0 bot     # old behaviour: no branching, no pushing
 BOT_ADD_ALL=1 bot                     # `/add .` at launch: every tracked file in the chat
+BOT_GUI=1 bot                         # web chat in the browser instead of the terminal (see below)
 ```
 
 In a git repo with an `origin` remote, `bot` fetches, starts a feature branch
@@ -169,6 +170,35 @@ Details worth knowing:
   checkpoint commit, nothing is lost.
 - Not in a git repo, or no `origin` remote: none of this runs and `bot`
   `exec`s Aider as before.
+
+## Web chat (`BOT_GUI`)
+
+Aider ships a browser version of itself (a Streamlit page). `BOT_GUI=1 bot` runs
+the same session there instead of the terminal: same model and settings, same
+pinned files, same yolo shim, same feature branch and push loop. It edits the
+repo in the directory where you started it, and Aider's GUI requires a git repo.
+
+```bash
+cd ~/code/some-project
+BOT_GUI=1 bot                              # then open http://<this-host>:8591 from the tailnet
+BOT_GUI=1 BOT_GUI_PORT=9000 bot            # another port (one session per port)
+BOT_GUI=1 BOT_GUI_BIND=0.0.0.0 bot         # also reachable from the home LAN, not just the tailnet
+```
+
+Ctrl-C in the terminal stops it. `install.sh` installs the `aider-chat[browser]`
+extra it needs; on a laptop installed before 2026-12-17, rerun `install.sh`.
+
+**There is no login.** Anyone who can reach the port can edit that repo as you,
+and with the default `BOT_YOLO=1` run commands as you. That is why it binds to
+this machine's Tailscale address by default: only tailnet devices can connect.
+`BOT_GUI_BIND=0.0.0.0` opens it to every network the machine is on. Never
+forward the port from the internet.
+
+Known limits of Aider's GUI (verified 2026-12-17): it is labelled experimental;
+a reply shows as an empty bubble until the first token arrives, and with the 30b
+that can be minutes if another session holds the model slot; shell commands the
+model proposes run only under the `diff` edit format and print their output in
+the terminal that started `bot`, not on the page.
 
 ## Configuration
 

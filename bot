@@ -6,7 +6,7 @@
 #   cd ~/code/some-project
 #   bot                       # start the agent in this repo (default model: qwen3-coder:30b-262k)
 #   bot path/to/file.py       # start with files added to the chat
-#   bot -m ollama_chat/qwen2.5-coder:7b   # use a faster model for this run
+#   bot --model ollama_chat/qwen2.5-coder:7b   # use a faster model for this run (NOT -m: that is Aider's --message)
 #   bot                       # DEFAULT is yolo (BOT_YOLO=1): auto-approve files AND shell commands
 #   BOT_YOLO=0 bot            # interactive: Aider asks before adding files, creating files, running commands
 #   BOT_YOLO=2 bot            # unattended edits, but never run shell commands
@@ -16,6 +16,8 @@
 #   BOT_BRANCH=fix-login bot  # work on this branch (created from the default branch if new)
 #   BOT_BRANCH=0 bot          # stay on whatever branch is checked out
 #   BOT_ADD_ALL=1 bot         # run `/add .` at launch: every tracked file in the chat, not just the map
+#   BOT_GUI=1 bot             # web chat instead of the terminal: http://<this-host>:8591, tailnet only
+#   BOT_GUI=1 BOT_GUI_PORT=9000 BOT_GUI_BIND=0.0.0.0 bot   # other port; reachable from every network
 #
 # In a git repo with an `origin` remote, bot fetches, starts a feature branch
 # bot/YYYYMMDD-HHMM off origin's default branch (unless you are already on a
@@ -33,7 +35,9 @@ export OLLAMA_API_BASE="${OLLAMA_API_BASE:-http://nathan-legion:11434}"
 # --- default model ---------------------------------------------------------
 # qwen3-coder:30b-262k is the agentic/tool-use model, a tag of qwen3-coder:30b
 # with num_ctx 262144 baked in (config/ollama/). One tag everywhere, so bot and
-# other clients share a single resident load. Override with BOT_MODEL or -m.
+# other clients share a single resident load. Override with BOT_MODEL or --model.
+# Not -m: in Aider -m is short for --message (send one message, then exit), so
+# `bot -m <model>` sent the model name to the default model as a prompt.
 DEFAULT_MODEL="${BOT_MODEL:-ollama_chat/qwen3-coder:30b-262k}"
 
 # --- locate this repo (resolve the symlink in ~/.local/bin) ----------------
@@ -58,13 +62,13 @@ if ! curl -fsS --max-time 4 "$OLLAMA_API_BASE/api/version" >/dev/null 2>&1; then
   echo "         is Tailscale up? try: OLLAMA_API_BASE=http://100.115.55.31:11434 bot" >&2
 fi
 
-# If the caller passed their own -m/--model, don't add our default.
+# If the caller passed their own --model, don't add our default.
 want_default_model=1
 want_history=1
 want_map=1
 for a in "$@"; do
   case "$a" in
-    -m|--model)                want_default_model=0;;
+    --model|--model=*)         want_default_model=0;;
     --max-chat-history-tokens) want_history=0;;
     --map-tokens|--map-tokens=*) want_map=0;;
   esac
@@ -118,10 +122,13 @@ MAP_TOKENS="${BOT_MAP_TOKENS:-16384}"
 # on the Python of Aider's own uv tool env, so there is still nothing to install.
 YOLO_ARGS=()
 LAUNCHER=(aider)
+# The Python of Aider's own uv tool env: runs the yolo shim, and checks for the
+# browser extra under BOT_GUI. Empty if it cannot be found.
+AIDER_PY="$(dirname "$(readlink -f "$(command -v aider)")")/python"
+[ -x "$AIDER_PY" ] || AIDER_PY=""
 case "${BOT_YOLO:-1}" in
   1) YOLO_ARGS=(--yes-always)
-     AIDER_PY="$(dirname "$(readlink -f "$(command -v aider)")")/python"
-     if [ -x "$AIDER_PY" ]; then
+     if [ -n "$AIDER_PY" ]; then
        LAUNCHER=("$AIDER_PY" "$REPO_DIR/aider_yolo.py")
      else
        echo "warning: can't find Aider's python next to $(command -v aider);" >&2
@@ -129,6 +136,42 @@ case "${BOT_YOLO:-1}" in
      fi;;
   2) YOLO_ARGS=(--yes-always --no-suggest-shell-commands);;
 esac
+
+# --- web chat: BOT_GUI -------------------------------------------------------
+# BOT_GUI=1 runs the same session in Aider's browser mode (a Streamlit page)
+# instead of this terminal. Everything else here still applies: same model,
+# settings, pinned files, yolo shim, feature branch and push loop. Verified
+# 2026-12-17: edits are applied and committed from the page, and under
+# BOT_YOLO=1 the shim runs model-proposed shell commands (their output appears
+# in this terminal, not on the page). Needs the aider-chat[browser] extra,
+# which install.sh installs; Aider's GUI also requires a git repo.
+#
+# The page has NO login: whoever can reach the port can edit this repo as you,
+# and with BOT_YOLO=1 run commands as you. So it binds to this machine's
+# Tailscale address by default and is reachable only from the tailnet, at
+# http://<this-host>:8591. BOT_GUI_BIND=0.0.0.0 opens it to every network this
+# machine is on (the home LAN); BOT_GUI_PORT changes the port. Ctrl-C here
+# stops it. Only one session per port: a second one needs another BOT_GUI_PORT.
+GUI_ARGS=()
+if [ "${BOT_GUI:-0}" != 0 ]; then
+  if [ -n "$AIDER_PY" ] && ! "$AIDER_PY" -c 'import streamlit' >/dev/null 2>&1; then
+    echo "error: BOT_GUI needs Aider's browser extra (aider-chat[browser]); rerun $REPO_DIR/install.sh" >&2
+    exit 1
+  fi
+  GUI_BIND="${BOT_GUI_BIND:-}"
+  if [ -z "$GUI_BIND" ]; then
+    GUI_BIND="$(tailscale ip -4 2>/dev/null | head -n 1)" || true
+    if [ -z "$GUI_BIND" ]; then
+      echo "warning: can't find this machine's Tailscale address; the web chat will listen on every network (0.0.0.0)" >&2
+      GUI_BIND=0.0.0.0
+    fi
+  fi
+  export STREAMLIT_SERVER_HEADLESS=true           # don't try to open a browser here
+  export STREAMLIT_SERVER_ADDRESS="$GUI_BIND"
+  export STREAMLIT_SERVER_PORT="${BOT_GUI_PORT:-8591}"
+  GUI_ARGS=(--gui)
+  echo "bot: web chat at http://$(hostname -s):$STREAMLIT_SERVER_PORT/ (listening on $GUI_BIND); Ctrl-C here to stop" >&2
+fi
 
 # --- git: feature branch + commit/push cadence -----------------------------
 # Aider auto-commits every edit it makes but never pushes and never branches, so
@@ -343,7 +386,7 @@ fi
 
 set -- --model-settings-file "$SETTINGS" --model-metadata-file "$METADATA" \
        ${READ_ARGS+"${READ_ARGS[@]}"} ${YOLO_ARGS+"${YOLO_ARGS[@]}"} \
-       ${LOAD_ARGS+"${LOAD_ARGS[@]}"} "$@"
+       ${LOAD_ARGS+"${LOAD_ARGS[@]}"} ${GUI_ARGS+"${GUI_ARGS[@]}"} "$@"
 if [ "$want_history" -eq 1 ]; then
   set -- --max-chat-history-tokens "$HISTORY_TOKENS" "$@"
 fi
