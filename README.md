@@ -1,25 +1,35 @@
 # fergusonllmbot
 
 A Claude-Code-style terminal coding agent that runs on any of my laptops and talks
-to the **Ollama** instance on `nathan-legion` over **Tailscale**.
+to the **Ollama** instance on `nathan-legion` over **Tailscale**. Nothing leaves the
+tailnet: the model is `qwen3-coder:30b-262k` on that box, and the client is
+[OpenCode](https://opencode.ai), an open-source agent with a real tool loop. It
+reads and edits files, runs shell commands, runs the tests and iterates, and
+uses git, on its own, without a cloud account or API key.
 
-It's a thin wrapper around [Aider](https://aider.chat) (chosen for its reliability
-with local models — it constrains the model to diff-based edits) pointed at the
-`qwen3-coder:30b-262k` agentic coding model (a tag of `qwen3-coder:30b` with the
-262K context baked in, see below).
+Before 2026-12-21 the client was [Aider](https://aider.chat). It is still here as
+a fallback (`BOT_ENGINE=aider bot`); see [Why OpenCode](#why-opencode-not-aider-2026-12-21)
+and the [Aider engine](#aider-engine-bot_engineaider) section at the end.
 
 ## How it works
 
 ```
-  laptop (bot -> aider)  ──HTTP over Tailscale──►  nathan-legion : 11434 (Ollama)
-                                                     qwen3-coder:30b-262k  (agentic)
-                                                     qwen2.5-coder:7b / 1.5b
+  laptop (bot -> opencode)  ──HTTP over Tailscale──►  nathan-legion : 11434 (Ollama)
+                                                        qwen3-coder:30b-262k  (agentic)
+                                                        qwen2.5-coder:7b-16k
 ```
 
-- `bot` — launcher: sets the Ollama endpoint + model, then runs `aider` in your cwd.
-- `config/aider.model.settings.yml` — per-model settings (notably `num_ctx`).
+- `bot` — launcher: picks the endpoint, model and permission mode, opens a feature
+  branch and a commit/push loop, then runs `opencode` in your cwd.
+- `config/opencode/opencode.json` — OpenCode's global config: the Ollama provider
+  (the only one enabled), the models and their limits, deny rules, update checks
+  and sharing off. `install.sh` symlinks it to `~/.config/opencode/opencode.json`.
+- `config/opencode/AGENTS.md` — standing instructions for the model in every
+  session (what `bot` does with git, when to commit, what is denied). Symlinked
+  to `~/.config/opencode/AGENTS.md`.
 - `config/ollama/*.Modelfile` — the `-262k` and `-16k` model tags; make the server authoritative for context.
-- `install.sh` — one-shot setup (uv + aider + the `bot` command). **No Python venv to manage.**
+- `install.sh` — one-shot setup (OpenCode binary + config links + the `bot` command). **Nothing to activate.**
+- `scripts/update-all` — brings a box fully up to date, OpenCode, Ollama and models included.
 
 ## Install (per laptop)
 
@@ -29,9 +39,11 @@ git clone https://github.com/mortalic/fergusonllmbot.git ~/.fergusonllmbot
 # ensure ~/.local/bin is on PATH, then start a new shell
 ```
 
-`install.sh` installs `uv` (a single static binary that bootstraps its own Python)
-and uses it to install Aider into an isolated, auto-managed environment — you get a
-global `aider`/`bot` command and never touch a venv.
+`install.sh` downloads the OpenCode binary into `~/.opencode/bin` (no Node, no
+Python), links it and `bot` into `~/.local/bin`, and symlinks this repo's config
+into `~/.config/opencode/`. Because they are symlinks, `git pull` in this repo
+updates every laptop's settings. Rerun `install.sh` after pulling if `bot` says
+`opencode` is missing.
 
 **Prereq:** the laptop must be on the tailnet (`tailscale status` shows `nathan-legion`).
 If MagicDNS isn't enabled, use the tailnet IP (see below).
@@ -40,76 +52,72 @@ If MagicDNS isn't enabled, use the tailnet IP (see below).
 
 ```bash
 cd ~/code/some-project
-bot                                   # start the agent (default: qwen3-coder:30b-262k, yolo on)
-bot src/app.py src/util.py            # start with files in the chat
-bot --model ollama_chat/qwen2.5-coder:7b   # faster model for simple stuff (not -m: in Aider that is --message)
-BOT_YOLO=0 bot                        # interactive: Aider asks before file adds/creates and commands
-BOT_YOLO=2 bot                        # unattended edits, but never run shell commands
+bot                                   # interactive session (default: qwen3-coder:30b-262k, yolo on)
+bot run "fix the failing tests and commit"   # one task, no UI, exits when done
+bot -p "read src/app.py and tell me what it does"   # open the UI with a first prompt
+bot --continue                        # resume the last session in this repo
+bot --model ollama/qwen2.5-coder:7b-16k   # faster, weaker model for simple stuff
+BOT_YOLO=0 bot                        # OpenCode asks before each edit and command
+BOT_YOLO=2 bot                        # unattended edits, every shell command denied
 BOT_PUSH_EVERY=5 bot                  # commit strays + push the branch every 5 min (default 10)
 BOT_BRANCH=fix-login bot              # work on this branch (created off the default branch if new)
-BOT_BRANCH=0 BOT_PUSH_EVERY=0 bot     # old behaviour: no branching, no pushing
-BOT_ADD_ALL=1 bot                     # `/add .` at launch: every tracked file in the chat
-BOT_GUI=1 bot                         # web chat in the browser instead of the terminal (see below)
+BOT_BRANCH=0 BOT_PUSH_EVERY=0 bot     # no branching, no pushing
+BOT_ENGINE=aider bot                  # the old Aider session
 ```
 
 In a git repo with an `origin` remote, `bot` fetches, starts a feature branch
 `bot/YYYYMMDD-HHMM` off the default branch, and commits and pushes on a cadence.
 See [Feature branch and push cadence](#feature-branch-and-push-cadence).
 
-Inside the session: `/add <file>`, `/drop`, `/model <name>`, `/run <cmd>`, `/undo`, `/help`.
+Inside the session OpenCode has its own commands: `/help`, `/models`, `/sessions`,
+`/compact`, `/undo`, `/redo`. Type a task in plain words; the model reads the
+files it needs, there is no `/add`.
 
-Any other flag is passed straight through to Aider, so `bot --yes-always` also works.
+Any other flag is passed straight to `opencode`, so `bot --session <id>` works.
+`bot run ...` maps to `opencode run`, OpenCode's non-interactive mode.
 
 ### Yolo mode (`BOT_YOLO`)
 
-The equivalent of `copilot --yolo` or Claude Code's `bypassPermissions`, and
-**the default since 2026-12-17** (`BOT_YOLO=1`). `bot` exists for unattended
-runs, and in interactive mode a missed "Create new file?" prompt looks exactly
-like the model silently doing nothing. Set `BOT_YOLO=0` for the prompts.
-Aider has no permission system to bypass; it has confirmation prompts, and
-`--yes-always` answers every one of them "yes": adding files the model asks
-for, creating new files, and **running the shell commands the model suggests**.
+The equivalent of Claude Code's `bypassPermissions`, and **the default** (`BOT_YOLO=1`):
+`bot` exists for unattended runs, and in interactive mode a missed permission
+prompt looks exactly like the model silently doing nothing. OpenCode has a real
+permission system (allow / ask / deny rules per tool and resource), so yolo is
+`--auto`: approve everything that is not explicitly denied.
 
-| `BOT_YOLO` | Aider flags                                 | Runs model's shell commands |
-|------------|---------------------------------------------|-----------------------------|
-| `0`        | none (interactive)                          | asks first                  |
-| unset / `1` | `--yes-always`, via `aider_yolo.py` (default) | yes, unless it matches `BOT_DENY` |
-| `2`        | `--yes-always --no-suggest-shell-commands`  | never offered               |
+| `BOT_YOLO` | OpenCode                                         | Shell commands |
+|------------|--------------------------------------------------|----------------|
+| `0`        | its own prompts for each edit and command        | asks first |
+| unset / `1` | `--auto` (default)                              | run, unless they match a deny rule |
+| `2`        | `--auto` plus a rule denying every shell command | never run |
 
-**Why `aider_yolo.py` exists (2026-12-12).** `--yes-always` on its own does *not*
-run shell commands. "Run shell command?" is the one Aider prompt flagged
-`explicit_yes_required`, and `io.confirm_ask` answers it **"no"** under
-`--yes-always`, printing nothing. So a `BOT_YOLO=1` session that proposed
-`git push` or `pytest` looked like it ran it and never did. `bot` now launches
-Aider through `aider_yolo.py` (on the Python of Aider's own uv tool env, nothing
-to install), which answers that prompt "yes" and refuses only commands matching
-`BOT_DENY`. The default denies anything that needs root or a password:
-`sudo`, `su`, `doas`, `pkexec`, `run0`. A refused block is printed with
-`BOT_DENY` in the message; run it yourself. Override with a Python regex, e.g.
-`BOT_DENY='sudo|rm -rf|git push --force'`, or `BOT_DENY=''` to refuse nothing.
-Command output is added to the chat (Aider's own yes-always behaviour), so the
-model sees test results and push errors and can iterate.
+**Deny rules.** `config/opencode/opencode.json` and `bot` both deny anything
+that needs root or a password (`sudo`, `su`, `doas`, `pkexec`, `run0`), force
+pushes, and edits to `MEMORY.md` (which has one writer, `scripts/memory-sync`).
+`BOT_DENY` is a `|`-separated list of OpenCode shell patterns that replaces the
+default list for one run: whole-command globs where `*` matches anything and a
+trailing `*` also matches the bare command, e.g. `BOT_DENY='sudo *|rm -rf *|git push*'`.
+(Under `BOT_ENGINE=aider` it is a Python regex instead.) A denied command shows
+up in the session as `Permission denied: shell`; `AGENTS.md` tells the model to
+print such commands for you to run yourself and continue.
 
-The safety net is git: Aider auto-commits every edit it makes, so an
-unattended run is a chain of small commits you can inspect with `git log` and
-undo with `git revert` or `/undo`. There is no sandbox. Use `2` on a repo with
-a test suite you do not want run blindly; use `1` when you want the model to
-run tests and iterate on its own.
+The safety net is git, as before: the model commits its own finished work
+(`AGENTS.md` asks it to, in small commits with a reason in the body), the
+launcher sweeps anything uncommitted into `bot: checkpoint` commits, and the
+branch is pushed, so an unattended run is a chain of small commits you can
+inspect with `git log` and undo with `git revert`. There is no sandbox.
 
 **Pushing to GitHub.** `bot` pushes the branch itself on a cadence (next
-section), and the model's own `git push` under `BOT_YOLO=1` works too. Either way
-the push runs as you, in your shell, so it needs the credentials your shell has.
-On each laptop: `gh auth login` then `gh auth setup-git` (installs `gh` as
-git's credential helper for HTTPS remotes). In an interactive session you can
-also push yourself without leaving Aider: `/git push`, or `/run git push`.
+section); the model is told not to push. The push runs as you, in your shell,
+so it needs the credentials your shell has. On each laptop: `gh auth login`
+then `gh auth setup-git` (installs `gh` as git's credential helper for HTTPS
+remotes).
 
 ### Feature branch and push cadence
 
-Aider auto-commits every edit it makes but never pushes and never branches, so
-an unattended run used to pile commits onto whatever branch was checked out,
-and they existed only on that laptop until someone remembered to push. When the
-working directory is a git repo with an `origin` remote, `bot` now does three
-things around the Aider session:
+OpenCode never pushes and never branches, and only commits when the model
+decides to, so an unattended run could pile work onto whatever branch was
+checked out and leave it on that laptop. When the working directory is a git
+repo with an `origin` remote, `bot` does three things around the session:
 
 1. **Fetches origin and finds its default branch** (`origin/HEAD`, else
    `main`/`master`).
@@ -122,16 +130,13 @@ things around the Aider session:
    If uncommitted changes would be clobbered by the switch, `bot` stops with
    an error instead of guessing.
 3. **Commits and pushes on a cadence.** Every `BOT_PUSH_EVERY` minutes
-   (default 10) and once more when Aider exits, a background loop commits
-   anything Aider left uncommitted (files written by the model's shell
-   commands under `BOT_YOLO`, your own edits) as a `bot: checkpoint` commit,
-   then runs `git push -u origin <branch>` if the branch has commits origin
-   lacks. At startup it also stages new files (`git add -A`, your `/git add .`)
-   so Aider counts them as tracked from the first turn: in the repo map, in
-   `/add .`, and in its own dirty commits. The loop writes to `.git/bot-push.log` in the repo rather than the
-   terminal, so it cannot garble Aider's prompt; the last line and the branch
-   name are printed when `bot` exits, along with a `gh pr create` hint.
-   Nothing opens a pull request for you.
+   (default 10) and once more when the session exits, a background loop commits
+   anything left uncommitted (files the model wrote but did not commit, your
+   own edits) as a `bot: checkpoint` commit, then runs `git push -u origin <branch>`
+   if the branch has commits origin lacks. At startup it also stages new files
+   (`git add -A`). The loop writes to `.git/bot-push.log` in the repo rather
+   than the terminal; the last line and the branch name are printed when `bot`
+   exits, along with a `gh pr create` hint. Nothing opens a pull request for you.
 
 | Variable          | Default   | Meaning |
 |-------------------|-----------|---------|
@@ -144,61 +149,16 @@ Details worth knowing:
   missing credential helper (HTTPS) or a passphrase-locked key with no
   `ssh-agent` (SSH) fails the push, logged and retried next tick, instead of
   hanging the loop on a hidden prompt.
-- **Edit format is `whole`, not `diff`, for the 30b (2026-12-17).** Under
-  `diff` (SEARCH/REPLACE blocks) the 30b answered a request for a new file with
-  the filename and a plain fenced block, which the diff coder cannot apply, and
-  Aider said nothing. The file never appeared, locally or on origin, and the
-  session looked like "it refuses to write files". It did this with a clean
-  prompt too. `whole` is the format the model produces on its own, and it
-  applied a new file and an edit to an existing file first time. Set in
-  `config/aider.model.settings.yml`; `--edit-format diff` on the command line
-  still overrides it if you want to experiment.
-- The model does not know any of this exists on its own. Asked to "save,
-  commit and push", the 30b decided it was "in a chat interface without
-  repository access" and wrote files "as if", in prose Aider cannot apply, so
-  nothing landed (2026-12-17). `bot` therefore pins `config/CONVENTIONS.md`
-  from this repo into every session: it tells the model it has the repo via
-  Aider, that only SEARCH/REPLACE blocks create files, and that commits and
-  pushes are automatic. A project's own `CONVENTIONS.md` is pinned as well.
-  Still: ask it for edits, not for commits.
-- Checkpoint commits use `--no-verify`, as Aider's own commits do by default,
-  and `git add -A` stages new files too. Keep secrets in `.gitignore`.
-- Aider's `/undo` only undoes Aider's own commits. After a checkpoint commit,
-  use `git revert`/`git reset` directly.
-- A checkpoint can land between Aider's `git add` and `git commit` for the same
-  files. Aider then reports "Unable to commit"; the edit is already in the
-  checkpoint commit, nothing is lost.
+- The model knows about all this from `config/opencode/AGENTS.md`: it may
+  commit, it must not push or switch branches, and asked to "save and push" it
+  should say pushes are automatic and carry on.
+- Checkpoint commits use `--no-verify`, and `git add -A` stages new files too.
+  Keep secrets in `.gitignore`.
+- A checkpoint can land between the model's `git add` and `git commit` for the
+  same files; the model then sees "nothing to commit". The edit is already in
+  the checkpoint commit, nothing is lost.
 - Not in a git repo, or no `origin` remote: none of this runs and `bot`
-  `exec`s Aider as before.
-
-## Web chat (`BOT_GUI`)
-
-Aider ships a browser version of itself (a Streamlit page). `BOT_GUI=1 bot` runs
-the same session there instead of the terminal: same model and settings, same
-pinned files, same yolo shim, same feature branch and push loop. It edits the
-repo in the directory where you started it, and Aider's GUI requires a git repo.
-
-```bash
-cd ~/code/some-project
-BOT_GUI=1 bot                              # then open http://<this-host>:8591 from the tailnet
-BOT_GUI=1 BOT_GUI_PORT=9000 bot            # another port (one session per port)
-BOT_GUI=1 BOT_GUI_BIND=0.0.0.0 bot         # also reachable from the home LAN, not just the tailnet
-```
-
-Ctrl-C in the terminal stops it. `install.sh` installs the `aider-chat[browser]`
-extra it needs; on a laptop installed before 2026-12-17, rerun `install.sh`.
-
-**There is no login.** Anyone who can reach the port can edit that repo as you,
-and with the default `BOT_YOLO=1` run commands as you. That is why it binds to
-this machine's Tailscale address by default: only tailnet devices can connect.
-`BOT_GUI_BIND=0.0.0.0` opens it to every network the machine is on. Never
-forward the port from the internet.
-
-Known limits of Aider's GUI (verified 2026-12-17): it is labelled experimental;
-a reply shows as an empty bubble until the first token arrives, and with the 30b
-that can be minutes if another session holds the model slot; shell commands the
-model proposes run only under the `diff` edit format and print their output in
-the terminal that started `bot`, not on the page.
+  `exec`s OpenCode directly.
 
 ## Configuration
 
@@ -206,29 +166,61 @@ the terminal that started `bot`, not on the page.
   ```bash
   OLLAMA_API_BASE=http://100.115.55.31:11434 bot   # use the tailnet IP if no MagicDNS
   ```
-- **Default model**: `export BOT_MODEL=ollama_chat/qwen2.5-coder:7b`
-- **Repo map budget** (default 16,384 tokens, override with `BOT_MAP_TOKENS`):
-  Aider never shows the model the whole working tree. It shows a *repo map*, a
-  tree-sitter summary of every tracked file ranked by relevance, and the model
-  asks for the files it wants in full (auto-approved under `BOT_YOLO`). Aider's
-  own default map is 1,024 tokens, sized for 8K-context models; against our
-  245K input budget that is under half a percent of the window, so the model
-  saw only a sliver of a mid-size repo and did not know what to ask for. 16K is
-  a near-complete map of a small-to-medium repo and is what makes `bot` behave
-  most like Claude Code "seeing the folder". Each map refresh (a file changed)
-  re-prefills everything after it in the prompt, so very large values cost
-  time per turn. `BOT_MAP_TOKENS=0` disables the map; `/add .` in a session
-  puts every tracked file in the chat instead (fits up to ~1 MB of source).
-- **Everything in the chat** (`BOT_ADD_ALL=1`, or `export` it to make it the
-  default): runs `/add .` at launch through Aider's `--load`, so the model has
-  every tracked file in full from the first turn and never has to ask. Right
-  for small repos; on a large one it eats the context budget and every turn
-  re-prefills it. Files staged at startup are included.
-- **Context size**: `qwen3-coder:30b` runs at **262,144 tokens — the model's full
-  architectural maximum**. Two files must move together (see below):
-  `num_ctx` in `config/aider.model.settings.yml` and `max_input_tokens` in
-  `config/aider.model.metadata.json`, where
-  `max_input_tokens + max_output_tokens == num_ctx`.
+  `bot` passes it to OpenCode as the provider's `baseURL` (`<endpoint>/v1`,
+  Ollama's OpenAI-compatible API) through `OPENCODE_CONFIG_CONTENT`, a JSON
+  overlay OpenCode merges over its config files. The same overlay carries the
+  model and the deny rules, which is how one config file serves every laptop.
+- **Default model**: `export BOT_MODEL=ollama/qwen2.5-coder:7b-16k` (the old
+  `ollama_chat/` spelling is accepted too). `bot` checks the tag exists on the
+  server before launching: OpenCode offers every tag Ollama has, and an unknown
+  name does not fail, it silently falls back to the first tag in the list,
+  `qwen2.5-coder:1.5b`, which produces word salad on this server (seen 2026-12-21).
+- **Context size**: `qwen3-coder:30b` runs at **262,144 tokens**, the model's
+  architectural maximum, baked into the `-262k` tag (below). OpenCode sends no
+  `num_ctx`, so the server's value is the one that applies; the `limit.context`
+  in `config/opencode/opencode.json` only tells OpenCode when to compact. Keep
+  the two equal.
+- **Instructions the model always sees**: `~/.config/opencode/AGENTS.md` (this
+  repo's `config/opencode/AGENTS.md`), then the repo's own `AGENTS.md` (or
+  `CLAUDE.md` where there is no `AGENTS.md`), plus `CONVENTIONS.md` and
+  `MEMORY.md` when the project has them (the `instructions` list in the config).
+- **Sessions** persist in `~/.local/share/opencode/`; `bot --continue` resumes
+  the last one in this repo. OpenCode compacts the conversation itself when the
+  window fills (`compaction` in the config if the defaults need tuning).
+- **Standalone server**: `bot` always passes `--standalone`, a private server per
+  session, because OpenCode's background service keeps the environment of the
+  first session that started it and would ignore later `OLLAMA_API_BASE`,
+  model or `BOT_YOLO` changes.
+- **Update checks and sharing are off** (`autoupdate: false`, `share: disabled`):
+  the only network the client touches is the Ollama endpoint. Updates come from
+  `scripts/update-all`.
+
+## Why OpenCode, not Aider (2026-12-21)
+
+Aider is a pair programmer: one prompt, one reply with edit blocks, apply,
+commit. It has no tool loop. It will suggest a shell command and, under the
+yolo shim, run it once, but it never sees the result and decides what to do
+next; it waits for a human. Everything in `bot` and `aider_yolo.py` that tried
+to make it act on its own was fighting that design, and the author keeps it
+non-agentic on purpose.
+
+The thing that justified Aider, "local models can't tool-call", stopped being
+true for `qwen3-coder:30b` (the Claude Code smoke test of 2026-12-07 showed the
+loop working). What was missing was a self-hosted client with that loop.
+OpenCode is that: MIT licensed, no account, discovers Ollama models, and its
+tool loop, permissions and compaction are already built. Claude Code against
+Ollama's Anthropic-compatible API also works, but the client is closed and
+phones home for updates and telemetry, which rules it out for an experiment
+that must stay self-hosted.
+
+First test, 2026-12-21, scratch repo with two bugs and a failing `unittest`,
+`bot run` with the 30b on this box: it listed the files, read both, ran the
+tests, made one correct edit, re-ran, committed with a sensible message, and
+verified. 1 min 51 s wall clock, about 13 tool calls, no human input. Expect
+more waiting than Aider per turn (every turn carries OpenCode's system prompt
+and tool schemas) and more mistakes late in long sessions; that is the
+experiment. If it turns out worse than Aider, `BOT_ENGINE=aider bot` is the
+old session, unchanged.
 
 ## The `-262k` model tag
 
@@ -236,9 +228,9 @@ the terminal that started `bot`, not on the page.
 in via `config/ollama/qwen3-coder-30b-262k.Modelfile`. Same blobs, no extra disk.
 Two reasons:
 
-1. **The server is authoritative.** A client that sends no `num_ctx` (ferguson-assistant,
-   Claude Code through Ollama's Anthropic-compatible API, plain `curl`) gets the full
-   window instead of Ollama's 2048 default. Aider still sends `num_ctx`; the values agree.
+1. **The server is authoritative.** A client that sends no `num_ctx` (OpenCode through
+   the OpenAI-compatible API, ferguson-assistant, plain `curl`) gets the full window
+   instead of Ollama's default. Aider still sends `num_ctx`; the values agree.
 2. **One resident load.** Ollama's scheduler treats two tags of the same weights as two
    models, so `bot` on one tag and another client on the other would evict each other.
    Everything should use `-262k`.
@@ -321,7 +313,7 @@ turns sharing a prefix, so only the delta is reprocessed.
 > **Long prefills and Tailscale.** A cold 128K+ turn can spend 15+ minutes sending
 > nothing over the wire. A non-streaming request will have its TCP connection
 > dropped mid-flight (`write: connection timed out`) even though the server
-> completes it. Aider streams, which keeps the socket busy during generation, but
+> completes it. Both clients stream, which keeps the socket busy during generation, but
 > the silent prefill window is still a real risk on flaky links.
 
 ### Ollama must start after the NVIDIA module exists
@@ -341,7 +333,7 @@ flags a resident model with 0 GiB VRAM, which is the symptom. Fix on the spot:
 One command for everything, in the right order, with a reboot verdict at the end:
 
 ```bash
-scripts/update-all                      # dnf, flatpak, firmware, aider, ollama, models
+scripts/update-all                      # dnf, flatpak, firmware, agent (opencode, aider if present), ollama, models
 scripts/update-all --skip-models        # metered connection
 scripts/update-all --only ollama,models # just the LLM stack
 scripts/update-all --dry-run            # show what would run
@@ -361,6 +353,10 @@ Why a script instead of Discover plus `ollama pull`:
   `DERIVED` table whose base digest changed, then restarts `ollama-preload` so
   the new weights are what is resident. Add a line to `DERIVED` for every new
   Modelfile in `config/ollama/`.
+- **OpenCode is not an RPM either.** `install.sh` puts the binary in
+  `~/.opencode/bin` and its own update check is off, so the `agent` step runs
+  `opencode upgrade` (and `uv tool upgrade aider-chat` where Aider is still
+  installed). The config is a symlink into this repo; `git pull` updates it.
 - **Ollama is not an RPM.** It was installed with the official installer into
   `/usr/local/bin`, so nothing else updates it. The script compares the running
   version with the latest GitHub release and reruns the installer only when
@@ -371,22 +367,19 @@ Output is also appended to `~/.local/state/fergusonllmbot/update-all.log`.
 
 ## Memory and compaction
 
-Aider has **no memory feature and no scheduler**, and Ollama is a stateless
+Neither OpenCode nor Aider has a memory feature, and Ollama is a stateless
 inference server. What follows is built from the parts that do exist.
 
-**Compaction is built in — but was mis-tuned.** Aider summarizes chat history
-once it exceeds `max_chat_history_tokens`, which it computes as
-`min(max(max_input_tokens / 16, 1024), 8192)`. That `8192` is a hard ceiling, so
-even with a 245,760-token budget it compacted at 8K and the big window never
-reached the conversation. Worse, the summarizer is
-`ChatSummary([weak_model, main_model])` and we set weak == main, so every
-compaction was a full 30b inference. `bot` now passes
-`--max-chat-history-tokens 131072` (override with `BOT_HISTORY_TOKENS`), which is
-both smarter (real history instead of a lossy summary) and faster (fewer stalls).
+**Compaction is built in.** OpenCode summarizes the conversation when the
+window fills, using `limit.context` from `config/opencode/opencode.json` to know
+where that is; `/compact` does it on demand. (Aider's compaction was mis-tuned:
+an 8K hard ceiling, see the Aider section.)
 
-**Memory is a file plus a convention.** `bot` auto-pins `CONVENTIONS.md` and
-`MEMORY.md` via `--read` when the project has them — read-only, so a coding
-session cannot quietly rewrite its own memory. The single writer is:
+**Memory is a file plus a convention.** Every session loads the project's
+`CONVENTIONS.md` and `MEMORY.md` when they exist (the `instructions` list in the
+OpenCode config; `--read` under Aider), and an edit-deny rule keeps `MEMORY.md`
+read-only, so a coding session cannot quietly rewrite its own memory. The single
+writer is:
 
 ```bash
 scripts/memory-sync [REPO]        # fold new commits into that repo's MEMORY.md
@@ -394,8 +387,9 @@ MEMORY_DRY_RUN=1 scripts/memory-sync   # print the prompt, call nothing
 ```
 
 It no-ops when nothing has landed since its last run (marker in
-`.git/fergusonllmbot-memory-marker`), skips the repo map, and runs in a temp-dir
-sandbox so the change lands in the working tree for you to review.
+`.git/fergusonllmbot-memory-marker`) and runs `opencode run` (`BOT_ENGINE=aider`
+for the old Aider run) in a temp-dir sandbox that holds only `MEMORY.md`, with
+the shell denied, so the change lands in the working tree for you to review.
 
 The prompt feeds commit **bodies**, not just subjects, and tells the model that
 anything reconstructible from the diff or subject does not belong: an entry must
@@ -418,7 +412,62 @@ enables linger (user timers otherwise die at logout), and points at
 `localhost:11434` when installed on nathan-legion itself. `Persistent=true` means
 a laptop that was asleep at 02:30 runs at next wake instead of skipping the day.
 
-## Output cap
+## Aider engine (`BOT_ENGINE=aider`)
+
+Everything below applies only to the fallback engine. `BOT_INSTALL_AIDER=1
+./install.sh` installs it; `BOT_ENGINE=aider bot` runs the pre-2026-12-21
+session unchanged: `config/aider.model.settings.yml`, the `whole` edit format,
+`aider_yolo.py`, `--read` pinning, `BOT_GUI`, `BOT_ADD_ALL`, `BOT_MAP_TOKENS`
+and `BOT_HISTORY_TOKENS`. `scripts/token-thresholds` reads Aider's files and is
+Aider-only too.
+
+### Aider yolo mode
+
+Aider has no permission system; it has confirmation prompts, and `--yes-always`
+answers every one of them "yes" except "Run shell command?", the one prompt
+flagged `explicit_yes_required`, which it answers **"no"** silently. So a
+`BOT_YOLO=1` session that proposed `git push` or `pytest` looked like it ran it
+and never did (2026-12-12). `bot` launches Aider through `aider_yolo.py` (on the
+Python of Aider's own uv tool env), which answers that prompt "yes" and refuses
+only commands matching `BOT_DENY` as a Python regex (default: `sudo|su|doas|pkexec|run0`).
+`BOT_YOLO=2` adds `--no-suggest-shell-commands`. Aider auto-commits every edit
+it makes, with its own message.
+
+### Aider edit format and conventions
+
+- **Edit format is `whole`, not `diff`, for the 30b (2026-12-17).** Under
+  `diff` (SEARCH/REPLACE blocks) the 30b answered a request for a new file with
+  the filename and a plain fenced block, which the diff coder cannot apply, and
+  Aider said nothing. `whole` is the format the model produces on its own.
+- The model does not know what the launcher does. Asked to "save, commit and
+  push", the 30b decided it was "in a chat interface without repository
+  access" and wrote files "as if". `bot` pins `config/CONVENTIONS.md` into every
+  Aider session: it tells the model it has the repo via Aider, that it cannot
+  run commands, and that commits and pushes are automatic.
+- Aider's `/undo` only undoes Aider's own commits; after a checkpoint commit use
+  `git revert`/`git reset`. A checkpoint between Aider's `git add` and
+  `git commit` makes Aider report "Unable to commit"; nothing is lost.
+- `--max-chat-history-tokens 131072` (`BOT_HISTORY_TOKENS`): Aider's own ceiling
+  is 8192, computed as `min(max(max_input_tokens / 16, 1024), 8192)`, so the big
+  window never reached the conversation and every compaction was a full 30b
+  inference (weak model == main model).
+- Repo map 16,384 tokens (`BOT_MAP_TOKENS`; Aider's default is 1,024, sized for
+  8K-context models). `BOT_ADD_ALL=1` runs `/add .` at launch instead.
+
+### Web chat (`BOT_GUI`, Aider only)
+
+Aider ships a browser version of itself (a Streamlit page). `BOT_ENGINE=aider
+BOT_GUI=1 bot` runs the same session there: same model and settings, same pinned
+files, same yolo shim, same feature branch and push loop. Needs the
+`aider-chat[browser]` extra (`BOT_INSTALL_AIDER=1 ./install.sh`) and a git repo.
+`BOT_GUI_PORT` (default 8591) and `BOT_GUI_BIND` (default: this machine's
+Tailscale address) as before. **There is no login**: anyone who can reach the
+port can edit that repo as you and, under yolo, run commands as you. Never
+forward the port from the internet. Known limits (2026-12-17): a reply shows as
+an empty bubble until the first token arrives; shell commands run only under
+the `diff` edit format and print in the terminal that started `bot`.
+
+### Output cap
 
 `max_tokens` (settings) and `max_output_tokens` (metadata) are **16,384**, raised from
 8,192 on 2026-12-07 after a `bot` reply hit the cap mid-diff:
@@ -445,7 +494,7 @@ that keeps growing on a small task means the model is looping (repeating itself)
 infinite output will let it loop until the context fills. If a reply is visibly
 repeating, `Ctrl-C`, `/clear`, and ask for less in one message.
 
-## `~/.aider.conf.yml` can silently override all of this
+### `~/.aider.conf.yml` can silently override all of this
 
 Keys in Aider's home config are CLI-level and **beat the model-settings file**.
 `bot` overrides some explicitly, but any other key there still applies to every
@@ -460,7 +509,7 @@ ln -sf ~/.fergusonllmbot/config/aider.model.settings.yml  ~/.aider.model.setting
 ln -sf ~/.fergusonllmbot/config/aider.model.metadata.json ~/.aider.model.metadata.json
 ```
 
-## Diagnosing token limits
+### Diagnosing token limits
 
 There are **four** layers, and a gap at any one silently truncates:
 
@@ -484,7 +533,11 @@ scripts/token-thresholds
 It also surfaces Claude Code's harness settings, and reminds you that the live
 context window is only visible via `/context` inside a session.
 
-## Alternative harness: Claude Code against Ollama (tested 2026-12-07)
+### Alternative harness: Claude Code against Ollama (tested 2026-12-07)
+
+Kept for the record; superseded by OpenCode on 2026-12-21. Claude Code's client
+is closed and phones home for updates and telemetry even with a local base URL,
+so it does not fit a self-hosted setup.
 
 Ollama 0.30 serves the Anthropic Messages API, so Claude Code itself runs against
 the local model, no Aider in the loop:
@@ -519,9 +572,11 @@ observed when Claude Code sent no context size.
 |---|---|---|
 | `qwen3-coder:30b-262k` | agentic / tool-use (default), 262K context baked into the tag | ~24 short ctx / ~7 at 64K |
 | `qwen3-coder:30b` | same weights, Ollama default num_ctx (2048). Do not use directly. | — |
-| `qwen2.5-coder:7b` | fully on GPU, snappy | ~40 |
+| `qwen2.5-coder:7b-16k` | `qwen2.5-coder:7b` with 16K context baked in; fully on GPU, snappy, weak at tool use | ~40 |
+| `qwen2.5-coder:7b` | same weights, Ollama default num_ctx. Use `-16k`. | ~40 |
 | `qwen2.5-coder:1.5b` | **incoherent on this server** (2026-12-07), likely the q4_0 KV cache; no longer used as a weak model | ~145 |
 | `nomic-embed-text` | embeddings | — |
 
-> Local models are not Claude. Expect slower, less polished results than Claude Code —
-> `qwen3-coder:30b` is the best of the bunch for multi-step edits.
+> Local models are not Claude. Expect slower, less polished results than Claude Code,
+> and expect tool-call mistakes to grow with context. `qwen3-coder:30b` is the only
+> one of these worth running agentically.

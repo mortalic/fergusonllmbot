@@ -11,8 +11,9 @@ Type=oneshot
 # rewrites this path if the repo lives somewhere other than ~/src.
 ExecStart=%h/src/fergusonllmbot/scripts/memory-sync-all
 
-# uv installs aider into ~/.local/bin, which a systemd unit does NOT inherit.
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# install.sh links opencode (and uv puts aider) into ~/.local/bin, which a
+# systemd unit does NOT inherit; ~/.opencode/bin is where the binary really lives.
+Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
 
 # On nathan-legion itself, talk to Ollama directly rather than routing back out
 # through Tailscale. install-memory-timer sets this when installing locally.

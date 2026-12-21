@@ -1,23 +1,29 @@
 #!/usr/bin/env bash
 #
-# fergusonllmbot — launch the Aider coding agent against the nathan-legion Ollama box.
+# fergusonllmbot — launch a coding agent against the nathan-legion Ollama box.
+#
+# Since 2026-12-21 the agent is OpenCode (https://opencode.ai): an open-source
+# terminal agent with a real tool loop. It reads and edits files, runs shell
+# commands, runs tests and iterates, and uses git, all against the local
+# qwen3-coder:30b-262k. Aider is kept as a fallback: BOT_ENGINE=aider.
 #
 # Usage:
 #   cd ~/code/some-project
-#   bot                       # start the agent in this repo (default model: qwen3-coder:30b-262k)
-#   bot path/to/file.py       # start with files added to the chat
-#   bot --model ollama_chat/qwen2.5-coder:7b   # use a faster model for this run (NOT -m: that is Aider's --message)
-#   bot                       # DEFAULT is yolo (BOT_YOLO=1): auto-approve files AND shell commands
-#   BOT_YOLO=0 bot            # interactive: Aider asks before adding files, creating files, running commands
-#   BOT_YOLO=2 bot            # unattended edits, but never run shell commands
-#   BOT_DENY='sudo|rm -rf' bot   # regex of commands yolo must refuse (default: sudo/su/doas/pkexec/run0)
-#   BOT_MAP_TOKENS=32768 bot  # bigger repo map (default 16384; Aider's own default is 1024)
-#   BOT_PUSH_EVERY=5 bot      # commit strays + push the branch every 5 min (default 10; 0 = never)
-#   BOT_BRANCH=fix-login bot  # work on this branch (created from the default branch if new)
-#   BOT_BRANCH=0 bot          # stay on whatever branch is checked out
-#   BOT_ADD_ALL=1 bot         # run `/add .` at launch: every tracked file in the chat, not just the map
-#   BOT_GUI=1 bot             # web chat instead of the terminal: http://<this-host>:8591, tailnet only
-#   BOT_GUI=1 BOT_GUI_PORT=9000 BOT_GUI_BIND=0.0.0.0 bot   # other port; reachable from every network
+#   bot                        # interactive session in this repo (default model: qwen3-coder:30b-262k)
+#   bot run "fix the failing tests and commit"     # one task, no UI, exits when done
+#   bot -p "look at src/app.py"                    # open the UI with a first prompt
+#   bot --continue             # resume the last session in this repo
+#   bot --model ollama/qwen2.5-coder:7b-16k        # faster model for simple stuff
+#   bot                        # DEFAULT is yolo (BOT_YOLO=1): edits and shell commands run without asking
+#   BOT_YOLO=0 bot             # OpenCode asks before each edit and command
+#   BOT_YOLO=2 bot             # unattended edits, but every shell command is denied
+#   BOT_DENY='sudo *|rm -rf *' bot   # |-separated shell GLOBS that yolo must refuse (default: sudo/su/doas/pkexec/run0, force-push)
+#   BOT_PUSH_EVERY=5 bot       # commit strays + push the branch every 5 min (default 10; 0 = never)
+#   BOT_BRANCH=fix-login bot   # work on this branch (created from the default branch if new)
+#   BOT_BRANCH=0 bot           # stay on whatever branch is checked out
+#   BOT_ENGINE=aider bot       # the pre-2026-12-21 Aider session (BOT_GUI, BOT_ADD_ALL, BOT_MAP_TOKENS apply only here)
+#
+# Anything else is passed straight to opencode (or to aider under BOT_ENGINE=aider).
 #
 # In a git repo with an `origin` remote, bot fetches, starts a feature branch
 # bot/YYYYMMDD-HHMM off origin's default branch (unless you are already on a
@@ -32,17 +38,327 @@ set -euo pipefail
 # Default to the MagicDNS hostname; override with OLLAMA_API_BASE if needed.
 export OLLAMA_API_BASE="${OLLAMA_API_BASE:-http://nathan-legion:11434}"
 
+# --- engine ------------------------------------------------------------------
+ENGINE="${BOT_ENGINE:-opencode}"
+case "$ENGINE" in
+  opencode|aider) ;;
+  *) echo "error: BOT_ENGINE must be 'opencode' or 'aider' (got '$ENGINE')" >&2; exit 2;;
+esac
+
 # --- default model ---------------------------------------------------------
 # qwen3-coder:30b-262k is the agentic/tool-use model, a tag of qwen3-coder:30b
 # with num_ctx 262144 baked in (config/ollama/). One tag everywhere, so bot and
 # other clients share a single resident load. Override with BOT_MODEL or --model.
-# Not -m: in Aider -m is short for --message (send one message, then exit), so
-# `bot -m <model>` sent the model name to the default model as a prompt.
-DEFAULT_MODEL="${BOT_MODEL:-ollama_chat/qwen3-coder:30b-262k}"
+# OpenCode names it ollama/<tag>, Aider ollama_chat/<tag>; either spelling is
+# accepted in BOT_MODEL and translated for the engine in use.
+DEFAULT_MODEL="${BOT_MODEL:-ollama/qwen3-coder:30b-262k}"
+DEFAULT_MODEL="${DEFAULT_MODEL#ollama_chat/}"; DEFAULT_MODEL="${DEFAULT_MODEL#ollama/}"   # bare tag
+case "$ENGINE" in
+  opencode) DEFAULT_MODEL="ollama/$DEFAULT_MODEL";;
+  aider)    DEFAULT_MODEL="ollama_chat/$DEFAULT_MODEL";;
+esac
 
 # --- locate this repo (resolve the symlink in ~/.local/bin) ----------------
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+# install.sh links opencode into ~/.local/bin; its real home is ~/.opencode/bin.
+export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+
+case "$ENGINE" in
+  opencode)
+    if ! command -v opencode >/dev/null 2>&1; then
+      echo "error: 'opencode' not found. Run this repo's ./install.sh first (or BOT_ENGINE=aider bot)." >&2
+      exit 127
+    fi;;
+  aider)
+    if ! command -v aider >/dev/null 2>&1; then
+      echo "error: 'aider' not found. Run BOT_INSTALL_AIDER=1 ./install.sh first." >&2
+      exit 127
+    fi;;
+esac
+
+# Quick reachability hint (non-fatal) so failures are obvious.
+if ! curl -fsS --max-time 4 "$OLLAMA_API_BASE/api/version" >/dev/null 2>&1; then
+  echo "warning: can't reach Ollama at $OLLAMA_API_BASE" >&2
+  echo "         is Tailscale up? try: OLLAMA_API_BASE=http://100.115.55.31:11434 bot" >&2
+fi
+
+# --- yolo mode -------------------------------------------------------------
+# Default since 2026-12-17: BOT_YOLO=1. bot exists for unattended runs, and in
+# interactive mode a missed permission prompt looks exactly like the model
+# silently doing nothing. BOT_YOLO=0 restores the prompts.
+#   OpenCode: 1 -> --auto (approve everything not explicitly denied; the deny
+#             list below still applies), 2 -> --auto plus a rule denying every
+#             shell command, 0 -> OpenCode's own prompts for each edit and command.
+#   Aider:    see launch_aider.
+# BOT_DENY is a |-separated list of OpenCode shell patterns (whole-command
+# globs: `*` matches anything, a trailing `*` also matches the bare command).
+# The default refuses anything that needs root or a password, and force-pushes.
+# Under BOT_ENGINE=aider it is a Python regex instead (see aider_yolo.py).
+YOLO="${BOT_YOLO:-1}"
+case "$YOLO" in 0|1|2) ;; *) echo "error: BOT_YOLO must be 0, 1 or 2" >&2; exit 2;; esac
+DEFAULT_DENY='sudo|sudo *|su|su *|doas *|pkexec *|run0 *|git push --force*|git push -f*'
+
+# --- git: feature branch + commit/push cadence -----------------------------
+# The agent never pushes and never branches (Aider auto-commits each edit;
+# OpenCode commits only when the model decides to), so an unattended run piles
+# work onto whatever branch was checked out, and it exists only on this laptop
+# until someone remembers to push. When the working
+# directory is a git repo with an `origin` remote, bot now:
+#   1. fetches origin and finds its default branch (origin/HEAD, else main/master);
+#   2. if the default branch (or a detached HEAD) is checked out, starts a feature
+#      branch bot/YYYYMMDD-HHMM from the default branch's tip (origin's tip, or
+#      the local one when it is ahead of origin). An existing non-default branch
+#      is kept: you chose it. BOT_BRANCH=name forces a branch (created from the
+#      default branch if new); BOT_BRANCH=0 leaves branches alone. The local
+#      default branch is fast-forwarded to origin while it is not checked out, so
+#      the next session starts from current code;
+#   3. every BOT_PUSH_EVERY minutes (default 10; 0 disables) and once more when
+#      the agent exits, commits anything it left uncommitted (files the model
+#      wrote but did not commit, your own edits) as a
+#      "bot: checkpoint" commit and pushes the branch (`git push -u origin HEAD`).
+# The loop writes to .git/bot-push.log in the repo, never the terminal, so it
+# cannot garble the agent's UI; the last line is printed when bot exits. Pushes
+# run with GIT_TERMINAL_PROMPT=0 and ssh BatchMode so they fail instead of hanging
+# on a password or passphrase prompt: set up credentials once (HTTPS: `gh auth
+# login && gh auth setup-git`; SSH: a key loaded in ssh-agent, or no passphrase).
+# Checkpoint commits use --no-verify, as Aider's own commits do by default.
+# Caveats: `git add -A` stages new files, so keep secrets in .gitignore; the
+# agent's /undo does not know about checkpoint commits, so use git directly.
+PUSH_EVERY="${BOT_PUSH_EVERY:-10}"
+case "$PUSH_EVERY" in
+  ''|*[!0-9]*) echo "error: BOT_PUSH_EVERY must be a whole number of minutes (0 disables)" >&2; exit 2;;
+esac
+GIT_ROOT=""; GIT_DIR_ABS=""; GIT_LOG=""; LOOP_PID=""; BOT_LOAD_FILE=""
+if git rev-parse --show-toplevel >/dev/null 2>&1 && git remote get-url origin >/dev/null 2>&1; then
+  GIT_ROOT="$(git rev-parse --show-toplevel)"
+  GIT_DIR_ABS="$(git rev-parse --absolute-git-dir)"
+  GIT_LOG="$GIT_DIR_ABS/bot-push.log"
+fi
+
+git_default_branch() {
+  local ref b
+  if ref="$(git -C "$GIT_ROOT" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)"; then
+    echo "${ref#origin/}"; return 0
+  fi
+  for b in main master; do
+    if git -C "$GIT_ROOT" show-ref -q --verify "refs/remotes/origin/$b"; then echo "$b"; return 0; fi
+  done
+  return 1
+}
+
+bot_git_setup() {
+  local fetched=1 default current target base n
+  cd "$GIT_ROOT"
+  if ! git fetch -q --prune origin; then
+    echo "warning: git fetch origin failed (offline?); branching from local refs, pushes will retry" >&2
+    fetched=0
+  fi
+  if [ "$fetched" -eq 1 ] && ! git symbolic-ref -q refs/remotes/origin/HEAD >/dev/null; then
+    git remote set-head origin -a >/dev/null 2>&1 || true
+  fi
+  if ! default="$(git_default_branch)"; then
+    echo "warning: can't tell origin's default branch; staying on the current branch" >&2
+    cd - >/dev/null; return 0
+  fi
+  current="$(git symbolic-ref -q --short HEAD || true)"   # empty when HEAD is detached
+  case "${BOT_BRANCH-}" in
+    0)  cd - >/dev/null; return 0;;
+    "") if [ -z "$current" ] || [ "$current" = "$default" ]; then
+          target="bot/$(date +%Y%m%d-%H%M)"
+          # Another clone (or an earlier run this minute) may own that name already.
+          n=1
+          while git show-ref -q --verify "refs/heads/$target" \
+             || git show-ref -q --verify "refs/remotes/origin/$target"; do
+            n=$((n + 1)); target="bot/$(date +%Y%m%d-%H%M)-$n"
+          done
+        else
+          target="$current"
+        fi;;
+    *)  target="$BOT_BRANCH";;
+  esac
+  if [ "$target" != "$current" ]; then
+    if git show-ref -q --verify "refs/heads/$target"; then
+      base=""
+      git switch -q "$target"
+    else
+      base="origin/$default"
+      git show-ref -q --verify "refs/remotes/origin/$default" || base="$default"
+      # Already on the default branch and at or ahead of origin: branch from here so
+      # unpushed local commits ride along. Behind or diverged: branch from origin's tip.
+      if [ "$current" = "$default" ] && git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
+        base="$default"
+      fi
+      git switch -q -c "$target" --no-track "$base"
+    fi || {
+      echo "error: couldn't switch to branch '$target' (uncommitted changes in the way?)." >&2
+      echo "       Commit or stash them, or run BOT_BRANCH=0 bot to stay on '${current:-detached HEAD}'." >&2
+      exit 1
+    }
+    echo "bot: on branch $target${base:+ (from $base)}" >&2
+  fi
+  # Keep the local default branch current while it is not the one checked out.
+  if [ "$fetched" -eq 1 ] && [ "$(git symbolic-ref -q --short HEAD || true)" != "$default" ]; then
+    git fetch -q origin "$default:$default" 2>/dev/null || true
+  fi
+  cd - >/dev/null
+}
+
+# Commit whatever is uncommitted and push the branch. Prints one line per action;
+# callers send that to $GIT_LOG. Never fails the caller.
+bot_checkpoint() {
+  local branch now
+  cd "$GIT_ROOT" || return 0
+  now="$(date '+%F %T')"
+  branch="$(git symbolic-ref -q --short HEAD || true)"
+  [ -n "$branch" ] || { echo "$now skip: detached HEAD, nothing to push"; return 0; }
+  if [ -e "$GIT_DIR_ABS/index.lock" ]; then
+    echo "$now skip: index.lock present (the agent is mid-commit)"; return 0
+  fi
+  if [ -n "$(git status --porcelain)" ]; then
+    if git add -A && git commit -q --no-verify -m "bot: checkpoint $now"; then
+      echo "$now commit $(git rev-parse --short HEAD) bot: checkpoint"
+    else
+      echo "$now commit FAILED (will retry next tick)"
+    fi
+  fi
+  if ! git rev-parse -q --verify '@{u}' >/dev/null 2>&1 || [ -n "$(git rev-list '@{u}..HEAD' 2>/dev/null)" ]; then
+    # No prompts in the background: HTTPS fails instead of asking for a password,
+    # SSH (BatchMode) fails instead of asking for a key passphrase. Both are logged.
+    if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+         git push -q -u origin "$branch" 2>&1; then
+      echo "$now pushed $branch @ $(git rev-parse --short HEAD) to origin"
+    else
+      echo "$now push FAILED for $branch (credentials, ssh-agent, network?) -- will retry next tick"
+    fi
+  fi
+}
+
+bot_push_loop() {
+  exec >>"$GIT_LOG" 2>&1 </dev/null
+  local sleeper
+  trap 'kill "${sleeper:-}" 2>/dev/null; exit 0' TERM INT HUP
+  echo "$(date '+%F %T') push loop started: every $PUSH_EVERY min, pid $BASHPID"
+  while :; do
+    sleep "$((PUSH_EVERY * 60))" & sleeper=$!
+    wait "$sleeper" || true
+    bot_checkpoint || true
+  done
+}
+
+bot_cleanup() {
+  local status=$?
+  [ -n "${BOT_LOAD_FILE:-}" ] && rm -f "$BOT_LOAD_FILE"
+  if [ -n "$LOOP_PID" ]; then
+    kill "$LOOP_PID" 2>/dev/null || true
+    wait "$LOOP_PID" 2>/dev/null || true
+    LOOP_PID=""
+  fi
+  if [ -n "$GIT_ROOT" ] && [ "$PUSH_EVERY" -gt 0 ]; then
+    bot_checkpoint >>"$GIT_LOG" 2>&1 || true
+    echo "bot: $(tail -n 1 "$GIT_LOG")" >&2
+    local branch
+    branch="$(git -C "$GIT_ROOT" symbolic-ref -q --short HEAD || true)"
+    if [ -n "$branch" ]; then
+      echo "bot: branch $branch; log in $GIT_LOG; open a PR with: gh pr create --fill --head $branch" >&2
+    fi
+  fi
+  exit "$status"
+}
+
+if [ -n "$GIT_ROOT" ]; then
+  bot_git_setup
+  if [ "$PUSH_EVERY" -gt 0 ]; then
+    # Stage new files so the agent counts them as tracked (Aider: repo
+    # map, `/add .`, dirty commits). They would be committed at the first
+    # checkpoint tick anyway; staging now just makes them visible from turn one.
+    git -C "$GIT_ROOT" add -A 2>/dev/null || true
+    : >"$GIT_LOG"
+    bot_push_loop &
+    LOOP_PID=$!
+  fi
+  trap bot_cleanup EXIT
+fi
+
+
+# ============================================================================
+# engine: OpenCode (default)
+# ============================================================================
+# OpenCode's settings live in config/opencode/opencode.json, which install.sh
+# symlinks to ~/.config/opencode/opencode.json (only the Ollama provider is
+# enabled; update checks and sharing are off). Per-run values are layered on
+# top through OPENCODE_CONFIG_CONTENT, a JSON document OpenCode merges over its
+# config files: the endpoint (OLLAMA_API_BASE), the model, and the deny rules.
+# --standalone: a private server per session instead of OpenCode's background
+# service, which would keep the environment (and so these overrides) from the
+# first session that started it. Project guidance comes from
+# config/opencode/AGENTS.md (global, symlinked by install.sh) plus the repo's
+# own AGENTS.md / CLAUDE.md, CONVENTIONS.md and MEMORY.md when present.
+json_escape() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; printf '%s' "$s"; }
+
+launch_opencode() {
+  local model="$DEFAULT_MODEL" args=() auto=() rules="" sep="" pat subcmd=""
+  # --model X / --model=X: ours, not OpenCode's (its UI has no such flag).
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --model|-m) shift; model="${1:?--model needs a value}";;
+      --model=*)  model="${1#--model=}";;
+      *)          args+=("$1");;
+    esac
+    shift
+  done
+  model="${model#ollama_chat/}"; model="ollama/${model#ollama/}"
+  # OpenCode offers every tag the server has, and an unknown name does not fail:
+  # it silently falls back to the first tag in the list (qwen2.5-coder:1.5b here,
+  # which emits word salad). So check the tag exists before launching. Skipped
+  # when the server is unreachable (already warned above).
+  local tags
+  if tags="$(curl -fsS --max-time 4 "$OLLAMA_API_BASE/api/tags" 2>/dev/null)"; then
+    if ! printf '%s' "$tags" | grep -q "\"name\":\"${model#ollama/}\""; then
+      echo "error: model '${model#ollama/}' is not on $OLLAMA_API_BASE. Available:" >&2
+      printf '%s' "$tags" | grep -oE '"name":"[^"]+"' | cut -d'"' -f4 | sed 's/^/  /' >&2
+      exit 2
+    fi
+  fi
+
+  # Deny rules: the defaults plus BOT_DENY, as OpenCode permission entries.
+  local deny="${BOT_DENY-$DEFAULT_DENY}"
+  IFS='|' read -r -a pats <<<"$deny"
+  for pat in ${pats+"${pats[@]}"}; do
+    [ -n "$pat" ] || continue
+    rules+="$sep{\"action\":\"shell\",\"resource\":\"$(json_escape "$pat")\",\"effect\":\"deny\"}"; sep=","
+  done
+  case "$YOLO" in
+    1) auto=(--auto);;
+    2) auto=(--auto)
+       # Also "execute", OpenCode's JS code mode: with the shell denied the 30b
+       # reached for it to run child_process instead (seen 2026-12-21).
+       rules+="$sep{\"action\":\"shell\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"execute\",\"resource\":\"*\",\"effect\":\"deny\"}"; sep=",";;
+  esac
+  # MEMORY.md has one writer, scripts/memory-sync; a coding session may not rewrite it.
+  rules+="$sep{\"action\":\"edit\",\"resource\":\"MEMORY.md\",\"effect\":\"deny\"},{\"action\":\"edit\",\"resource\":\"*/MEMORY.md\",\"effect\":\"deny\"}"
+
+  export OPENCODE_CONFIG_CONTENT
+  OPENCODE_CONFIG_CONTENT="$(printf '{"model":"%s","small_model":"%s","provider":{"ollama":{"options":{"baseURL":"%s/v1"}}},"permissions":[%s]}' \
+      "$(json_escape "$model")" "$(json_escape "$model")" "$(json_escape "$OLLAMA_API_BASE")" "$rules")"
+
+  # `bot run "..."`: OpenCode's one-shot mode; its flags go after the subcommand.
+  if [ ${#args[@]} -gt 0 ] && [ "${args[0]}" = run ]; then
+    subcmd=run; args=("${args[@]:1}")
+  fi
+  if [ -n "$GIT_ROOT" ]; then
+    echo "bot: opencode on $model via $OLLAMA_API_BASE (BOT_YOLO=$YOLO); session log in .git/bot-push.log" >&2
+  fi
+  if [ -z "$GIT_ROOT" ]; then
+    exec opencode ${subcmd:+"$subcmd"} --standalone ${auto+"${auto[@]}"} ${args+"${args[@]}"}
+  fi
+  opencode ${subcmd:+"$subcmd"} --standalone ${auto+"${auto[@]}"} ${args+"${args[@]}"}
+}
+
+# ============================================================================
+# engine: Aider (BOT_ENGINE=aider) -- the pre-2026-12-21 session, unchanged
+# ============================================================================
+launch_aider() {
 SETTINGS="$REPO_DIR/config/aider.model.settings.yml"
 # The metadata file is a SEPARATE layer from the settings file: it carries
 # max_input_tokens, the budget Aider packs the prompt against. Passing it here
@@ -50,17 +366,6 @@ SETTINGS="$REPO_DIR/config/aider.model.settings.yml"
 # existing on each laptop -- if it is missing, Aider falls back to a generic
 # default unrelated to this box's num_ctx and silently overpacks the window.
 METADATA="$REPO_DIR/config/aider.model.metadata.json"
-
-if ! command -v aider >/dev/null 2>&1; then
-  echo "error: 'aider' not found. Run this repo's ./install.sh first." >&2
-  exit 127
-fi
-
-# Quick reachability hint (non-fatal) so failures are obvious.
-if ! curl -fsS --max-time 4 "$OLLAMA_API_BASE/api/version" >/dev/null 2>&1; then
-  echo "warning: can't reach Ollama at $OLLAMA_API_BASE" >&2
-  echo "         is Tailscale up? try: OLLAMA_API_BASE=http://100.115.55.31:11434 bot" >&2
-fi
 
 # If the caller passed their own --model, don't add our default.
 want_default_model=1
@@ -173,186 +478,6 @@ if [ "${BOT_GUI:-0}" != 0 ]; then
   echo "bot: web chat at http://$(hostname -s):$STREAMLIT_SERVER_PORT/ (listening on $GUI_BIND); Ctrl-C here to stop" >&2
 fi
 
-# --- git: feature branch + commit/push cadence -----------------------------
-# Aider auto-commits every edit it makes but never pushes and never branches, so
-# an unattended run piles commits onto whatever branch was checked out, and they
-# exist only on this laptop until someone remembers to push. When the working
-# directory is a git repo with an `origin` remote, bot now:
-#   1. fetches origin and finds its default branch (origin/HEAD, else main/master);
-#   2. if the default branch (or a detached HEAD) is checked out, starts a feature
-#      branch bot/YYYYMMDD-HHMM from the default branch's tip (origin's tip, or
-#      the local one when it is ahead of origin). An existing non-default branch
-#      is kept: you chose it. BOT_BRANCH=name forces a branch (created from the
-#      default branch if new); BOT_BRANCH=0 leaves branches alone. The local
-#      default branch is fast-forwarded to origin while it is not checked out, so
-#      the next session starts from current code;
-#   3. every BOT_PUSH_EVERY minutes (default 10; 0 disables) and once more when
-#      Aider exits, commits anything Aider left uncommitted (files written by the
-#      model's shell commands under BOT_YOLO, your own edits) as a
-#      "bot: checkpoint" commit and pushes the branch (`git push -u origin HEAD`).
-# The loop writes to .git/bot-push.log in the repo, never the terminal, so it
-# cannot garble Aider's prompt; the last line is printed when bot exits. Pushes
-# run with GIT_TERMINAL_PROMPT=0 and ssh BatchMode so they fail instead of hanging
-# on a password or passphrase prompt: set up credentials once (HTTPS: `gh auth
-# login && gh auth setup-git`; SSH: a key loaded in ssh-agent, or no passphrase).
-# Checkpoint commits use --no-verify, as Aider's own commits do by default.
-# Caveats: `git add -A` stages new files, so keep secrets in .gitignore; Aider's
-# /undo only undoes Aider's own commits, so after a checkpoint use git directly.
-PUSH_EVERY="${BOT_PUSH_EVERY:-10}"
-case "$PUSH_EVERY" in
-  ''|*[!0-9]*) echo "error: BOT_PUSH_EVERY must be a whole number of minutes (0 disables)" >&2; exit 2;;
-esac
-GIT_ROOT=""; GIT_DIR_ABS=""; GIT_LOG=""; LOOP_PID=""; BOT_LOAD_FILE=""
-if git rev-parse --show-toplevel >/dev/null 2>&1 && git remote get-url origin >/dev/null 2>&1; then
-  GIT_ROOT="$(git rev-parse --show-toplevel)"
-  GIT_DIR_ABS="$(git rev-parse --absolute-git-dir)"
-  GIT_LOG="$GIT_DIR_ABS/bot-push.log"
-fi
-
-git_default_branch() {
-  local ref b
-  if ref="$(git -C "$GIT_ROOT" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)"; then
-    echo "${ref#origin/}"; return 0
-  fi
-  for b in main master; do
-    if git -C "$GIT_ROOT" show-ref -q --verify "refs/remotes/origin/$b"; then echo "$b"; return 0; fi
-  done
-  return 1
-}
-
-bot_git_setup() {
-  local fetched=1 default current target base n
-  cd "$GIT_ROOT"
-  if ! git fetch -q --prune origin; then
-    echo "warning: git fetch origin failed (offline?); branching from local refs, pushes will retry" >&2
-    fetched=0
-  fi
-  if [ "$fetched" -eq 1 ] && ! git symbolic-ref -q refs/remotes/origin/HEAD >/dev/null; then
-    git remote set-head origin -a >/dev/null 2>&1 || true
-  fi
-  if ! default="$(git_default_branch)"; then
-    echo "warning: can't tell origin's default branch; staying on the current branch" >&2
-    cd - >/dev/null; return 0
-  fi
-  current="$(git symbolic-ref -q --short HEAD || true)"   # empty when HEAD is detached
-  case "${BOT_BRANCH-}" in
-    0)  cd - >/dev/null; return 0;;
-    "") if [ -z "$current" ] || [ "$current" = "$default" ]; then
-          target="bot/$(date +%Y%m%d-%H%M)"
-          # Another clone (or an earlier run this minute) may own that name already.
-          n=1
-          while git show-ref -q --verify "refs/heads/$target" \
-             || git show-ref -q --verify "refs/remotes/origin/$target"; do
-            n=$((n + 1)); target="bot/$(date +%Y%m%d-%H%M)-$n"
-          done
-        else
-          target="$current"
-        fi;;
-    *)  target="$BOT_BRANCH";;
-  esac
-  if [ "$target" != "$current" ]; then
-    if git show-ref -q --verify "refs/heads/$target"; then
-      base=""
-      git switch -q "$target"
-    else
-      base="origin/$default"
-      git show-ref -q --verify "refs/remotes/origin/$default" || base="$default"
-      # Already on the default branch and at or ahead of origin: branch from here so
-      # unpushed local commits ride along. Behind or diverged: branch from origin's tip.
-      if [ "$current" = "$default" ] && git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
-        base="$default"
-      fi
-      git switch -q -c "$target" --no-track "$base"
-    fi || {
-      echo "error: couldn't switch to branch '$target' (uncommitted changes in the way?)." >&2
-      echo "       Commit or stash them, or run BOT_BRANCH=0 bot to stay on '${current:-detached HEAD}'." >&2
-      exit 1
-    }
-    echo "bot: on branch $target${base:+ (from $base)}" >&2
-  fi
-  # Keep the local default branch current while it is not the one checked out.
-  if [ "$fetched" -eq 1 ] && [ "$(git symbolic-ref -q --short HEAD || true)" != "$default" ]; then
-    git fetch -q origin "$default:$default" 2>/dev/null || true
-  fi
-  cd - >/dev/null
-}
-
-# Commit whatever is uncommitted and push the branch. Prints one line per action;
-# callers send that to $GIT_LOG. Never fails the caller.
-bot_checkpoint() {
-  local branch now
-  cd "$GIT_ROOT" || return 0
-  now="$(date '+%F %T')"
-  branch="$(git symbolic-ref -q --short HEAD || true)"
-  [ -n "$branch" ] || { echo "$now skip: detached HEAD, nothing to push"; return 0; }
-  if [ -e "$GIT_DIR_ABS/index.lock" ]; then
-    echo "$now skip: index.lock present (Aider is mid-commit)"; return 0
-  fi
-  if [ -n "$(git status --porcelain)" ]; then
-    if git add -A && git commit -q --no-verify -m "bot: checkpoint $now"; then
-      echo "$now commit $(git rev-parse --short HEAD) bot: checkpoint"
-    else
-      echo "$now commit FAILED (will retry next tick)"
-    fi
-  fi
-  if ! git rev-parse -q --verify '@{u}' >/dev/null 2>&1 || [ -n "$(git rev-list '@{u}..HEAD' 2>/dev/null)" ]; then
-    # No prompts in the background: HTTPS fails instead of asking for a password,
-    # SSH (BatchMode) fails instead of asking for a key passphrase. Both are logged.
-    if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
-         git push -q -u origin "$branch" 2>&1; then
-      echo "$now pushed $branch @ $(git rev-parse --short HEAD) to origin"
-    else
-      echo "$now push FAILED for $branch (credentials, ssh-agent, network?) -- will retry next tick"
-    fi
-  fi
-}
-
-bot_push_loop() {
-  exec >>"$GIT_LOG" 2>&1 </dev/null
-  local sleeper
-  trap 'kill "${sleeper:-}" 2>/dev/null; exit 0' TERM INT HUP
-  echo "$(date '+%F %T') push loop started: every $PUSH_EVERY min, pid $BASHPID"
-  while :; do
-    sleep "$((PUSH_EVERY * 60))" & sleeper=$!
-    wait "$sleeper" || true
-    bot_checkpoint || true
-  done
-}
-
-bot_cleanup() {
-  local status=$?
-  [ -n "${BOT_LOAD_FILE:-}" ] && rm -f "$BOT_LOAD_FILE"
-  if [ -n "$LOOP_PID" ]; then
-    kill "$LOOP_PID" 2>/dev/null || true
-    wait "$LOOP_PID" 2>/dev/null || true
-    LOOP_PID=""
-  fi
-  if [ -n "$GIT_ROOT" ] && [ "$PUSH_EVERY" -gt 0 ]; then
-    bot_checkpoint >>"$GIT_LOG" 2>&1 || true
-    echo "bot: $(tail -n 1 "$GIT_LOG")" >&2
-    local branch
-    branch="$(git -C "$GIT_ROOT" symbolic-ref -q --short HEAD || true)"
-    if [ -n "$branch" ]; then
-      echo "bot: branch $branch; log in $GIT_LOG; open a PR with: gh pr create --fill --head $branch" >&2
-    fi
-  fi
-  exit "$status"
-}
-
-if [ -n "$GIT_ROOT" ]; then
-  bot_git_setup
-  if [ "$PUSH_EVERY" -gt 0 ]; then
-    # `/git add .` for you: stage new files so Aider counts them as tracked (repo
-    # map, `/add .`, dirty commits). They would be committed at the first
-    # checkpoint tick anyway; staging now just makes them visible from turn one.
-    git -C "$GIT_ROOT" add -A 2>/dev/null || true
-    : >"$GIT_LOG"
-    bot_push_loop &
-    LOOP_PID=$!
-  fi
-  trap bot_cleanup EXIT
-fi
-
 # --- persistent per-project context ----------------------------------------
 # Aider has no memory feature; --read is the sanctioned stand-in -- a read-only
 # file pinned into every request. We auto-pin these when the project has them.
@@ -403,3 +528,9 @@ if [ -z "$GIT_ROOT" ]; then
   exec "${LAUNCHER[@]}" "$@"
 fi
 "${LAUNCHER[@]}" "$@"
+}
+
+case "$ENGINE" in
+  opencode) launch_opencode "$@";;
+  aider)    launch_aider "$@";;
+esac

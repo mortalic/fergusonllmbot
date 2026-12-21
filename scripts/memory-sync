@@ -2,12 +2,13 @@
 #
 # memory-sync — fold recent repo activity into a project's MEMORY.md.
 #
-# Aider has no memory feature. This builds one out of the parts it does have:
-# a durable file, `--read` to inject it (see `bot`), and `--message` to drive a
-# single non-interactive turn that WRITES it.
+# The agent has no memory feature. This builds one out of the parts that do
+# exist: a durable file, instructions that load it into every `bot` session
+# (OpenCode: the `instructions` list in config/opencode/opencode.json; Aider:
+# --read), and a single non-interactive run that WRITES it.
 #
 # Note the deliberate asymmetry with `bot`:
-#   bot          pins MEMORY.md READ-ONLY  (--read)  -> the model may not edit it
+#   bot          MEMORY.md is read-only (OpenCode: an edit-deny rule; Aider: --read)
 #   memory-sync  opens MEMORY.md EDITABLE            -> the only writer
 # That is what stops a normal coding session from quietly rewriting its own
 # memory mid-task.
@@ -15,6 +16,7 @@
 # Usage:
 #   scripts/memory-sync [REPO_PATH]      # default: current directory
 #   MEMORY_DRY_RUN=1 scripts/memory-sync ~/src/foo    # print prompt, don't call
+#   BOT_ENGINE=aider scripts/memory-sync             # the pre-2026-12-21 Aider run
 #
 # Run it by hand (option B) or from the systemd timer (option C, see
 # config/systemd/). Safe to run repeatedly: it no-ops when nothing has landed
@@ -28,7 +30,9 @@ SETTINGS="$BOT_REPO/config/aider.model.settings.yml"
 METADATA="$BOT_REPO/config/aider.model.metadata.json"
 
 export OLLAMA_API_BASE="${OLLAMA_API_BASE:-http://nathan-legion:11434}"
-MODEL="${BOT_MODEL:-ollama_chat/qwen3-coder:30b-262k}"
+ENGINE="${BOT_ENGINE:-opencode}"
+# Bare tag; each engine adds its own prefix (ollama/ vs ollama_chat/).
+MODEL="${BOT_MODEL:-qwen3-coder:30b-262k}"; MODEL="${MODEL#ollama_chat/}"; MODEL="${MODEL#ollama/}"
 # A cold 30b load plus prefill can run for many minutes; this is a backstop
 # against a wedged run pinning the box, not a target.
 TIMEOUT_SECS="${MEMORY_TIMEOUT:-2400}"
@@ -38,7 +42,12 @@ log() { printf '[memory-sync] %s\n' "$*"; }
 die() { printf '[memory-sync] error: %s\n' "$*" >&2; exit 1; }
 
 [ -d "$REPO/.git" ] || die "not a git repo: $REPO"
-command -v aider >/dev/null 2>&1 || die "aider not found (run install.sh)"
+case "$ENGINE" in
+  opencode) export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+            command -v opencode >/dev/null 2>&1 || die "opencode not found (run install.sh)";;
+  aider)    command -v aider >/dev/null 2>&1 || die "aider not found (BOT_INSTALL_AIDER=1 install.sh)";;
+  *)        die "BOT_ENGINE must be opencode or aider";;
+esac
 cd "$REPO"
 
 # Marker lives inside .git so it is never tracked and never dirties the tree.
@@ -86,8 +95,9 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
 SEED
 }
 
-# Deliberately no repo map (--map-tokens 0): this task is about the commit log
-# and the existing memory, not about locating code. It saves a large prefill.
+# No repo context on purpose (Aider: --map-tokens 0; OpenCode: the sandbox holds
+# only MEMORY.md): this task is about the commit log and the existing memory,
+# not about locating code. It saves a large prefill.
 PROMPT="$(cat <<EOF
 Update MEMORY.md from the recent commits below, or leave it unchanged.
 
@@ -142,16 +152,34 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cp MEMORY.md "$WORK/MEMORY.md"
 
-( cd "$WORK" && timeout "$TIMEOUT_SECS" aider \
-    --model "$MODEL" \
-    --model-settings-file "$SETTINGS" \
-    --model-metadata-file "$METADATA" \
-    --map-tokens 0 \
-    --no-git \
-    --no-stream \
-    --yes \
-    --message "$PROMPT" \
-    MEMORY.md ) || { log "aider run failed; repo untouched, marker unchanged"; exit 1; }
+if [ "$ENGINE" = opencode ]; then
+  # Same overlay mechanism as `bot`: endpoint and model via OPENCODE_CONFIG_CONTENT,
+  # on top of the global config install.sh linked. --auto so the edit is applied
+  # without a prompt; the shell is denied outright, this job only writes a file
+  # ("execute" too: OpenCode's JS code mode, which the 30b reached for to run
+  # git when the shell was denied, 2026-12-21).
+  # The project config in the repo is not seen: the sandbox is outside the repo.
+  export OPENCODE_CONFIG_CONTENT
+  OPENCODE_CONFIG_CONTENT="$(printf '{"model":"ollama/%s","small_model":"ollama/%s","provider":{"ollama":{"options":{"baseURL":"%s/v1"}}},"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"edit","resource":"*MEMORY.md","effect":"allow"}]}' \
+      "$MODEL" "$MODEL" "$OLLAMA_API_BASE")"
+  ( cd "$WORK" && timeout "$TIMEOUT_SECS" opencode run --standalone --auto --archived \
+      --title "memory-sync $(basename "$REPO")" \
+      "$PROMPT
+
+The file to update is MEMORY.md in the current directory. Read it first. Edit it in place with the edit tool, or make no change." ) \
+    || { log "opencode run failed; repo untouched, marker unchanged"; exit 1; }
+else
+  ( cd "$WORK" && timeout "$TIMEOUT_SECS" aider \
+      --model "ollama_chat/$MODEL" \
+      --model-settings-file "$SETTINGS" \
+      --model-metadata-file "$METADATA" \
+      --map-tokens 0 \
+      --no-git \
+      --no-stream \
+      --yes \
+      --message "$PROMPT" \
+      MEMORY.md ) || { log "aider run failed; repo untouched, marker unchanged"; exit 1; }
+fi
 
 if [ ! -s "$WORK/MEMORY.md" ]; then
   die "sandbox MEMORY.md is empty or missing — refusing to copy back"

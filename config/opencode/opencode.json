@@ -1,0 +1,58 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "_comment": "fergusonllmbot: the global OpenCode config. install.sh symlinks ~/.config/opencode/opencode.json here. `bot` overlays per-run values (endpoint, model, permissions) through OPENCODE_CONFIG_CONTENT, so edit defaults here and per-run knobs in `bot`. Only the Ollama provider is enabled: nothing leaves the tailnet.",
+
+  "enabled_providers": ["ollama"],
+  "autoupdate": false,
+  "share": "disabled",
+
+  "model": "ollama/qwen3-coder:30b-262k",
+  "small_model": "ollama/qwen3-coder:30b-262k",
+
+  "provider": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ollama on nathan-legion",
+      "_models_comment": "OpenCode also auto-discovers every tag Ollama has (a provider whitelist does not stop that in v2.6.6), and an unknown model name falls back to the FIRST discovered tag, qwen2.5-coder:1.5b, which is incoherent on this server. `bot` therefore checks the tag exists on the server before launching. The entries below only add context/output limits and tool-call metadata for the tags we use.",
+      "options": {
+        "baseURL": "http://nathan-legion:11434/v1",
+        "apiKey": "ollama",
+        "timeout": false,
+        "headerTimeout": false,
+        "chunkTimeout": false
+      },
+      "models": {
+        "qwen3-coder:30b-262k": {
+          "name": "Qwen3 Coder 30B (262k ctx, agentic default)",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": { "context": 262144, "output": 16384 }
+        },
+        "qwen2.5-coder:7b-16k": {
+          "name": "Qwen2.5 Coder 7B (16k ctx, fast, weak at tools)",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": { "context": 16384, "output": 4096 }
+        }
+      }
+    }
+  },
+
+  "instructions": ["CONVENTIONS.md", "MEMORY.md"],
+
+  "permissions": [
+    { "action": "shell", "resource": "sudo",     "effect": "deny" },
+    { "action": "shell", "resource": "sudo *",   "effect": "deny" },
+    { "action": "shell", "resource": "su",       "effect": "deny" },
+    { "action": "shell", "resource": "su *",     "effect": "deny" },
+    { "action": "shell", "resource": "doas *",   "effect": "deny" },
+    { "action": "shell", "resource": "pkexec *", "effect": "deny" },
+    { "action": "shell", "resource": "run0 *",   "effect": "deny" },
+    { "action": "shell", "resource": "git push --force*", "effect": "deny" },
+    { "action": "shell", "resource": "git push -f*",      "effect": "deny" },
+    { "action": "edit",  "resource": "MEMORY.md", "effect": "deny" },
+    { "action": "edit",  "resource": "*/MEMORY.md", "effect": "deny" }
+  ]
+}
