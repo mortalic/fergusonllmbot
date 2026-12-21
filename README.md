@@ -91,6 +91,7 @@ BOT_YOLO=2 bot                        # unattended edits, every shell command de
 BOT_PUSH_EVERY=5 bot                  # commit strays + push the branch every 5 min (default 10)
 BOT_BRANCH=fix-login bot              # work on this branch (created off the default branch if new)
 BOT_BRANCH=0 BOT_PUSH_EVERY=0 bot     # no branching, no pushing
+BOT_GUI=1 bot                         # web UI in the browser instead of the terminal (see below)
 BOT_ENGINE=aider bot                  # the old Aider session
 ```
 
@@ -188,6 +189,38 @@ Details worth knowing:
   the checkpoint commit, nothing is lost.
 - Not in a git repo, or no `origin` remote: none of this runs and `bot`
   `exec`s OpenCode directly.
+
+## Web UI (`BOT_GUI`)
+
+OpenCode's web app is served by the same server that drives the terminal
+client. `BOT_GUI=1 bot` runs that server (`opencode serve`) in the foreground
+instead of the terminal UI: same model, endpoint, deny rules and instructions,
+same feature branch and push loop around it, with this directory as the
+project (the UI can open others too).
+
+```bash
+cd ~/code/some-project
+BOT_GUI=1 bot                              # then open the printed link from a tailnet device
+BOT_GUI=1 BOT_GUI_PORT=9000 bot            # another port (one server per port)
+BOT_GUI=1 BOT_GUI_BIND=0.0.0.0 bot         # also reachable from the home LAN, not just the tailnet
+BOT_GUI=1 BOT_GUI_PASSWORD=secret bot      # fixed password instead of a generated one
+```
+
+`bot` prints three lines once the server answers: the address, a **one-time
+sign-in link** (`/auth/connect/<code>`, valid 5 minutes, sets a browser cookie
+that lasts), and the **server password** for later sign-ins (the web app's
+connect screen, or `?password=...` on the URL). Unlike Aider's page, **there is
+a login**: the API answers 401 without the password. It still binds to this
+machine's Tailscale address by default; `BOT_GUI_BIND=0.0.0.0` opens it to
+every network the machine is on. Never forward the port from the internet.
+Ctrl-C in the terminal stops it and runs the final checkpoint and push.
+
+Yolo in the browser: `--auto` is a flag of the terminal client and does not
+reach web sessions, so under `BOT_YOLO=1`/`2` the server config gets an
+allow-everything rule first and the deny rules after it (last match wins), which
+`/api/config` shows and a scripted run confirmed (2026-12-21: `ls` ran without a
+prompt, `sudo true` was denied). `BOT_YOLO=0` leaves every edit and command to
+be approved in the browser.
 
 ## Configuration
 
@@ -446,8 +479,8 @@ a laptop that was asleep at 02:30 runs at next wake instead of skipping the day.
 Everything below applies only to the fallback engine. `BOT_INSTALL_AIDER=1
 ./install.sh` installs it; `BOT_ENGINE=aider bot` runs the pre-2026-12-21
 session unchanged: `config/aider.model.settings.yml`, the `whole` edit format,
-`aider_yolo.py`, `--read` pinning, `BOT_GUI`, `BOT_ADD_ALL`, `BOT_MAP_TOKENS`
-and `BOT_HISTORY_TOKENS`. `scripts/token-thresholds` reads Aider's files and is
+`aider_yolo.py`, `--read` pinning, Aider's Streamlit `BOT_GUI`, `BOT_ADD_ALL`,
+`BOT_MAP_TOKENS` and `BOT_HISTORY_TOKENS`. `scripts/token-thresholds` reads Aider's files and is
 Aider-only too.
 
 ### Aider yolo mode
@@ -483,7 +516,7 @@ it makes, with its own message.
 - Repo map 16,384 tokens (`BOT_MAP_TOKENS`; Aider's default is 1,024, sized for
   8K-context models). `BOT_ADD_ALL=1` runs `/add .` at launch instead.
 
-### Web chat (`BOT_GUI`, Aider only)
+### Web chat (`BOT_GUI` under Aider)
 
 Aider ships a browser version of itself (a Streamlit page). `BOT_ENGINE=aider
 BOT_GUI=1 bot` runs the same session there: same model and settings, same pinned

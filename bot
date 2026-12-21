@@ -21,7 +21,9 @@
 #   BOT_PUSH_EVERY=5 bot       # commit strays + push the branch every 5 min (default 10; 0 = never)
 #   BOT_BRANCH=fix-login bot   # work on this branch (created from the default branch if new)
 #   BOT_BRANCH=0 bot           # stay on whatever branch is checked out
-#   BOT_ENGINE=aider bot       # the pre-2026-12-21 Aider session (BOT_GUI, BOT_ADD_ALL, BOT_MAP_TOKENS apply only here)
+#   BOT_GUI=1 bot              # web UI instead of the terminal: http://<tailscale-ip>:8591, password-protected
+#   BOT_GUI=1 BOT_GUI_PORT=9000 BOT_GUI_BIND=0.0.0.0 BOT_GUI_PASSWORD=secret bot   # other port; every network; fixed password
+#   BOT_ENGINE=aider bot       # the pre-2026-12-21 Aider session (BOT_ADD_ALL, BOT_MAP_TOKENS apply only here)
 #
 # Anything else is passed straight to opencode (or to aider under BOT_ENGINE=aider).
 #
@@ -98,6 +100,24 @@ fi
 YOLO="${BOT_YOLO:-1}"
 case "$YOLO" in 0|1|2) ;; *) echo "error: BOT_YOLO must be 0, 1 or 2" >&2; exit 2;; esac
 DEFAULT_DENY='sudo|sudo *|su|su *|doas *|pkexec *|run0 *|git push --force*|git push -f*'
+
+# --- web UI: BOT_GUI ---------------------------------------------------------
+# BOT_GUI=1 serves the session to a browser instead of this terminal. Both
+# engines bind to this machine's Tailscale address by default so only tailnet
+# devices can connect; BOT_GUI_BIND=0.0.0.0 opens it to every network the
+# machine is on; BOT_GUI_PORT changes the port (default 8591, one session per port).
+GUI="${BOT_GUI:-0}"
+gui_bind() {
+  local bind="${BOT_GUI_BIND:-}"
+  if [ -z "$bind" ]; then
+    bind="$(tailscale ip -4 2>/dev/null | head -n 1)" || true
+    if [ -z "$bind" ]; then
+      echo "warning: can't find this machine's Tailscale address; the web UI will listen on every network (0.0.0.0)" >&2
+      bind=0.0.0.0
+    fi
+  fi
+  printf '%s' "$bind"
+}
 
 # --- git: feature branch + commit/push cadence -----------------------------
 # The agent never pushes and never branches (Aider auto-commits each edit;
@@ -335,6 +355,12 @@ launch_opencode() {
        # reached for it to run child_process instead (seen 2026-12-21).
        rules+="$sep{\"action\":\"shell\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"execute\",\"resource\":\"*\",\"effect\":\"deny\"}"; sep=",";;
   esac
+  # --auto is a client flag and does not reach the web UI (BOT_GUI), so under
+  # yolo the server gets an allow-everything rule FIRST; the deny rules above
+  # come after it and still win (last matching rule wins).
+  if [ "$GUI" != 0 ] && [ "$YOLO" != 0 ]; then
+    rules="{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"allow\"}${rules:+,$rules}"
+  fi
   # MEMORY.md has one writer, scripts/memory-sync; a coding session may not rewrite it.
   rules+="$sep{\"action\":\"edit\",\"resource\":\"MEMORY.md\",\"effect\":\"deny\"},{\"action\":\"edit\",\"resource\":\"*/MEMORY.md\",\"effect\":\"deny\"}"
 
@@ -342,12 +368,57 @@ launch_opencode() {
   OPENCODE_CONFIG_CONTENT="$(printf '{"model":"%s","small_model":"%s","provider":{"ollama":{"options":{"baseURL":"%s/v1"}}},"permissions":[%s]}' \
       "$(json_escape "$model")" "$(json_escape "$model")" "$(json_escape "$OLLAMA_API_BASE")" "$rules")"
 
+  if [ -n "$GIT_ROOT" ]; then
+    echo "bot: opencode on $model via $OLLAMA_API_BASE (BOT_YOLO=$YOLO); session log in .git/bot-push.log" >&2
+  fi
+
+  # --- web UI --------------------------------------------------------------
+  # `opencode serve` is the same server the terminal client runs on, plus the
+  # web app, in the foreground. The API needs the server password (Basic auth,
+  # user "opencode"); the web app signs in with a one-time pairing link from
+  # POST /api/pair, or with the password typed into its connect screen (or
+  # appended as ?password=). BOT_GUI_PASSWORD fixes the password; otherwise one
+  # is generated per run and printed. A session is opened in this directory so
+  # the UI lists this repo first; it can open others too. Same overlay as the
+  # terminal: model, endpoint, rules.
+  if [ "$GUI" != 0 ]; then
+    local bind port url pw
+    bind="$(gui_bind)"
+    port="${BOT_GUI_PORT:-8591}"
+    pw="${BOT_GUI_PASSWORD:-$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)}"
+    url="http://$bind:$port"
+    [ "$bind" = 0.0.0.0 ] && url="http://$(hostname -s):$port"
+    export OPENCODE_PASSWORD="$pw"
+    # Print the pairing link once the server answers; serve itself stays in the
+    # foreground so Ctrl-C stops it and bot_cleanup runs.
+    (
+      for _ in $(seq 1 60); do
+        curl -fsS -m 2 -u "opencode:$pw" "http://${bind/0.0.0.0/127.0.0.1}:$port/api/info" >/dev/null 2>&1 && break
+        sleep 1
+      done
+      # `serve` does not register its own directory as a project; a session
+      # does. Open one here so the web UI lists this repo first.
+      curl -fsS -m 10 -u "opencode:$pw" -X POST -H 'content-type: application/json' \
+           -d "{\"title\":\"bot $(date '+%F %H:%M')\"}" \
+           "http://${bind/0.0.0.0/127.0.0.1}:$port/api/session?directory=$(printf '%s' "$PWD" | sed 's/ /%20/g')" >/dev/null 2>&1 || true
+      code="$(curl -fsS -m 5 -u "opencode:$pw" -X POST -H 'content-type: application/json' -d '{}' \
+               "http://${bind/0.0.0.0/127.0.0.1}:$port/api/pair" 2>/dev/null | grep -oE '"code":"[^"]+"' | cut -d'"' -f4)"
+      {
+        echo "bot: web UI at $url (listening on $bind); Ctrl-C here to stop"
+        [ -n "$code" ] && echo "bot: one-time sign-in link (5 min): $url/auth/connect/$code"
+        echo "bot: server password for later sign-ins: $pw"
+      } >&2
+    ) &
+    if [ -z "$GIT_ROOT" ]; then
+      exec opencode serve --hostname "$bind" --port "$port" ${args+"${args[@]}"}
+    fi
+    opencode serve --hostname "$bind" --port "$port" ${args+"${args[@]}"}
+    return
+  fi
+
   # `bot run "..."`: OpenCode's one-shot mode; its flags go after the subcommand.
   if [ ${#args[@]} -gt 0 ] && [ "${args[0]}" = run ]; then
     subcmd=run; args=("${args[@]:1}")
-  fi
-  if [ -n "$GIT_ROOT" ]; then
-    echo "bot: opencode on $model via $OLLAMA_API_BASE (BOT_YOLO=$YOLO); session log in .git/bot-push.log" >&2
   fi
   if [ -z "$GIT_ROOT" ]; then
     exec opencode ${subcmd:+"$subcmd"} --standalone ${auto+"${auto[@]}"} ${args+"${args[@]}"}
