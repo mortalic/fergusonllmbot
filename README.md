@@ -48,6 +48,35 @@ updates every laptop's settings. Rerun `install.sh` after pulling if `bot` says
 **Prereq:** the laptop must be on the tailnet (`tailscale status` shows `nathan-legion`).
 If MagicDNS isn't enabled, use the tailnet IP (see below).
 
+### Update (per laptop)
+
+```bash
+git -C ~/.fergusonllmbot pull          # or wherever this repo is cloned on that laptop
+~/.fergusonllmbot/install.sh
+```
+
+The pull brings in the new `bot`, config and scripts; `install.sh` is what
+actually switches the laptop over. It installs or updates the OpenCode binary,
+links it into `~/.local/bin`, and (re)creates the config symlinks. Skipping it
+after the 2026-12-21 switch leaves `bot` saying `opencode` not found. A
+hand-written `~/.config/opencode/opencode.json` or `AGENTS.md` is kept next to
+the symlink as `*.bak`. Then check, in any repo:
+
+```bash
+cd ~/code/some-project
+bot run "Reply with the single word pong. Use no tools."
+```
+
+That should print `pong` within a minute over Tailscale. A warning that Ollama
+is unreachable means Tailscale is down or MagicDNS is off; use
+`OLLAMA_API_BASE=http://100.115.55.31:11434 bot`.
+
+Aider stays installed where it was and `BOT_ENGINE=aider bot` keeps working,
+but nothing updates it any more unless you run `BOT_INSTALL_AIDER=1 ./install.sh`.
+A laptop with the nightly memory timer needs nothing extra: `memory-sync` finds
+OpenCode on its own. Rerun `scripts/install-memory-timer` only if you want the
+unit file's updated PATH line.
+
 ## Use
 
 ```bash
