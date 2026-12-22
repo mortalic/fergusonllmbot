@@ -36,7 +36,6 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
   model ever mentions mathweb/flask/app.py, it is confused, not reading your repo.
 - Aider reads a multi-line paste as ONE input. Pasting several slash commands
   runs only the first, with the rest as its arguments. Enter them one at a time.
-
 - Aider replaces a model's settings wholesale from `--model-settings-file`; it
   does not merge. Omitting `max_tokens` once dropped Ollama to num_predict=128.
 - `~/.aider.conf.yml` keys that `bot` does not override still apply. A stale
@@ -50,6 +49,26 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
   passes 131072 explicitly or the big window never reaches the conversation.
 - Ollama's renderer leaves a trailing assistant message open, so continuation works
   when supports_assistant_prefill: true is set in the metadata file.
+- The 30b, asked for git operations, decided it was "in a chat interface
+  without repository access" and started re-emitting files. Under the whole
+  edit format nothing it writes is executed (only the diff coder extracts
+  shell commands), so tell it so plainly: it cannot run commands, and when
+  asked to it should list them for the user, including the /git form.
+- Aider scans every chat file for a line starting with three backticks and, finding one,
+  switches the model to an alternate fence (four backticks, then <source>).
+  The 30b ignores that and keeps writing triple backticks, so every edit is
+  dropped without a message. A fenced example in this pinned file broke
+  edits in every session (found 2026-12-17 in vaultmark).
+- BOT_YOLO=1 now actually runs shell commands (except sudo) because Aider's --yes-always
+  does not run suggested shell commands: "Run shell command?" is the one
+  prompt flagged explicit_yes_required and io.confirm_ask answers it "no" under
+  --yes-always without printing anything. A yolo session that proposed
+  `git push` or a test run looked like it ran it and never did.
+- GIT_TERMINAL_PROMPT=0 only covers HTTPS. On a laptop that pushes over SSH,
+  a passphrase-locked key with no agent would stall the background push on a
+  hidden prompt. Add -o BatchMode=yes so it fails and is logged instead.
+  Document that the model saying it has "no repository access" is expected:
+  Aider commits and bot pushes, the model never had git.
 
 ## Conventions
 
@@ -69,11 +88,43 @@ Maintained by `fergusonllmbot/scripts/memory-sync`; pinned read-only into every
   The shim answers yes unless the block matches BOT_DENY (default sudo/su/
   doas/pkexec/run0). BOT_YOLO=2 adds --no-suggest-shell-commands so no shell
   command is ever offered. Aider has prompts, not a permission system.
-- BOT_YOLO=1 now actually runs shell commands (except sudo) because Aider's --yes-always
-  does not run suggested shell commands: "Run shell command?" is the one
-  prompt flagged explicit_yes_required and io.confirm_ask answers it "no" under
-  --yes-always without printing anything. A yolo session that proposed
-  `git push` or a test run looked like it ran it and never did.
+- bot exists for unattended runs, and in interactive mode a missed "Create
+  new file?" prompt looks exactly like the model silently doing nothing.
+- Asked to "save, commit and push", the 30b decided it was "in a chat
+  interface without actual repository access" and wrote the files "as if",
+  in prose Aider cannot apply, so nothing landed. The pinned file tells the
+  model it has the repo via Aider, that only SEARCH/REPLACE blocks create
+  files, and that commits and pushes are automatic. A project's own
+  CONVENTIONS.md and MEMORY.md are still pinned as before.
+- Aider auto-commits each edit but never pushes or branches, so unattended
+  runs piled commits onto the checked-out branch and left them on one laptop.
+  In a repo with an origin remote, bot now fetches, starts bot/YYYYMMDD-HHMM
+  off the default branch (an existing non-default branch is kept; BOT_BRANCH
+  names one, BOT_BRANCH=0 opts out), fast-forwards the local default branch,
+  and runs a background loop that every BOT_PUSH_EVERY minutes (default 10)
+  and at exit commits strays as "bot: checkpoint" and pushes the branch.
+  The loop logs to .git/bot-push.log so it never garbles Aider's prompt;
+  pushes use GIT_TERMINAL_PROMPT=0 so they fail instead of hanging.
+- BOT_GUI=1 launches Aider's browser mode (Streamlit) instead of the terminal,
+  with the same model, settings, pinned files, yolo shim and push loop. It
+  binds to this machine's Tailscale address on port 8591 by default because
+  the page has no login; BOT_GUI_BIND=0.0.0.0 opens it to the LAN and
+  BOT_GUI_PORT changes the port. install.sh now installs aider-chat[browser],
+  which the GUI needs. Verified 2026-12-17: edits apply and commit from the page, and under BOT_YOLO=1 the shim runs model-proposed shell commands.
+- Repeatedly under "diff" the 30b answers a request for a new file with the filename and a plain fenced block,
+  with or without a clean prompt and with the conventions file pinned. The diff coder cannot
+  apply that, Aider prints nothing, and no file appears, which read as "it
+  refuses to write files". With edit_format: whole the same prompt produced
+  "Applied edit to ARCHITECTURE.md" and a commit, and an edit to an existing
+  file also applied. Conventions and README updated to match.
+- Staging (`git add -A`, the user's `/git add .`) makes new files count as
+  tracked for Aider from the first turn: repo map, `/add .`, dirty commits.
+  They were going to be committed at the first checkpoint tick anyway.
+  BOT_ADD_ALL=1 writes a one-line /commands file and passes it with --load so
+  every tracked file is in the chat; a caller's own --load wins.
 - Run flatpak update per installation (sudo --system, then --user). Plain
   `flatpak update` asks polkit for a password twice and fails the step on
   a typo; sudo is already cached from the dnf step.
+- `-m` is Aider's --message, not --model, so `bot -m <model>` sent the
+  model name as a one-shot prompt. Docs and the default-model scan now use
+  --model (and --model=...).
