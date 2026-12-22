@@ -67,9 +67,24 @@ cd ~/code/some-project
 bot run "Reply with the single word pong. Use no tools."
 ```
 
-That should print `pong` within a minute over Tailscale. A warning that Ollama
-is unreachable means Tailscale is down or MagicDNS is off; use
+That should print `pong` within a minute over Tailscale. If `bot` stops with
+`can't reach Ollama`, Tailscale is down or MagicDNS is off; use
 `OLLAMA_API_BASE=http://100.115.55.31:11434 bot`.
+
+### `Model unavailable: ollama/qwen3-coder:30b-262k`
+
+OpenCode's wording for "I found no models when this session started", seen
+2026-12-22 on a laptop fresh from sleep with Tailscale not back yet. OpenCode
+discovers Ollama's tags once at startup; if that fetch fails there is nothing to
+pick from, and a prompt that names the model (the TUI always does) gets this
+error, while one that does not gets `No model is available for session`. The
+model is fine on nathan-legion; nothing there needs attention.
+
+Recovery: OpenCode re-polls Ollama every 30 seconds, so once the tailnet is
+back the list fills in on its own and the same session works again. Just send
+the prompt again, or `/models` to check the list. Since 2026-12-22 `bot` waits
+up to `BOT_WAIT` seconds (default 20) for Ollama at startup and exits with a
+clear error instead of handing OpenCode an unreachable server.
 
 If Aider is still installed on the laptop from before, nothing uses it any
 more; `uv tool uninstall aider-chat` removes it, and `install.sh` deletes the

@@ -1,6 +1,7 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "_comment": "fergusonllmbot: the global OpenCode config. install.sh symlinks ~/.config/opencode/opencode.json here. `bot` overlays per-run values (endpoint, model, permissions) through OPENCODE_CONFIG_CONTENT, so edit defaults here and per-run knobs in `bot`. Only the Ollama provider is enabled: nothing leaves the tailnet.",
+  "_models_comment": "OpenCode auto-discovers every tag Ollama has (a provider whitelist does not stop that in v2.6.6), and an unknown model name falls back to the FIRST discovered tag, qwen2.5-coder:1.5b, which is incoherent on this server. `bot` therefore checks the tag exists on the server before launching. provider.ollama.models below only adds context/output limits and tool-call metadata for the tags we use. Keep comments up HERE: a provider entry allows no unknown keys, and one stray key makes OpenCode drop the whole provider block (logged as 'skipped malformed recognized value'), limits included.",
 
   "enabled_providers": ["ollama"],
   "autoupdate": false,
@@ -13,13 +14,13 @@
     "ollama": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Ollama on nathan-legion",
-      "_models_comment": "OpenCode also auto-discovers every tag Ollama has (a provider whitelist does not stop that in v2.6.6), and an unknown model name falls back to the FIRST discovered tag, qwen2.5-coder:1.5b, which is incoherent on this server. `bot` therefore checks the tag exists on the server before launching. The entries below only add context/output limits and tool-call metadata for the tags we use.",
       "options": {
         "baseURL": "http://nathan-legion:11434/v1",
         "apiKey": "ollama",
-        "timeout": false,
-        "headerTimeout": false,
-        "chunkTimeout": false
+        "_timeouts_comment": "one hour each; the 30b can take minutes on a long prompt. Integers only: OpenCode 2.6.x rejects the schema's `false` here and then drops this whole provider block",
+        "timeout": 3600000,
+        "headerTimeout": 3600000,
+        "chunkTimeout": 3600000
       },
       "models": {
         "qwen3-coder:30b-262k": {

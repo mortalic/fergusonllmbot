@@ -24,6 +24,7 @@
 #   BOT_BRANCH=0 bot           # stay on whatever branch is checked out
 #   BOT_GUI=1 bot              # web UI instead of the terminal: http://<tailscale-ip>:8591, password-protected
 #   BOT_GUI=1 BOT_GUI_PORT=9000 BOT_GUI_BIND=0.0.0.0 BOT_GUI_PASSWORD=secret bot   # other port; every network; fixed password
+#   BOT_WAIT=60 bot            # wait up to 60s (default 20) for Ollama to answer before giving up
 #
 # Anything else is passed straight to opencode.
 #
@@ -60,10 +61,28 @@ if ! command -v opencode >/dev/null 2>&1; then
   exit 127
 fi
 
-# Quick reachability hint (non-fatal) so failures are obvious.
-if ! curl -fsS --max-time 4 "$OLLAMA_API_BASE/api/version" >/dev/null 2>&1; then
-  echo "warning: can't reach Ollama at $OLLAMA_API_BASE" >&2
-  echo "         is Tailscale up? try: OLLAMA_API_BASE=http://100.115.55.31:11434 bot" >&2
+# --- reachability: wait briefly for Ollama, then stop with a clear error ------
+# Fatal since 2026-12-22 (it used to warn and carry on). Started while Ollama is
+# unreachable, typically a laptop fresh from sleep with Tailscale not back yet,
+# OpenCode discovers no models and answers the first prompt with
+# "Model unavailable: ollama/<tag>" (or "No model is available for session"),
+# which reads like a server-side problem and is not. Tailscale is usually back
+# within seconds, so wait up to BOT_WAIT seconds (default 20) before giving up.
+BOT_WAIT="${BOT_WAIT:-20}"
+case "$BOT_WAIT" in ''|*[!0-9]*) echo "error: BOT_WAIT must be a whole number of seconds" >&2; exit 2;; esac
+ollama_up() { curl -fsS --max-time 4 "$OLLAMA_API_BASE/api/version" >/dev/null 2>&1; }
+if ! ollama_up; then
+  echo "bot: waiting up to ${BOT_WAIT}s for Ollama at $OLLAMA_API_BASE (Tailscale coming up?)" >&2
+  waited=0
+  until [ "$waited" -ge "$BOT_WAIT" ]; do
+    sleep 2; waited=$((waited + 2))
+    ollama_up && break
+  done
+  if ! ollama_up; then
+    echo "error: can't reach Ollama at $OLLAMA_API_BASE after ${BOT_WAIT}s." >&2
+    echo "       Is Tailscale up (tailscale status)? If MagicDNS is the problem: OLLAMA_API_BASE=http://100.115.55.31:11434 bot" >&2
+    exit 1
+  fi
 fi
 
 # --- yolo mode -------------------------------------------------------------
@@ -308,8 +327,8 @@ launch_opencode() {
   model="${model#ollama_chat/}"; model="ollama/${model#ollama/}"
   # OpenCode offers every tag the server has, and an unknown name does not fail:
   # it silently falls back to the first tag in the list (qwen2.5-coder:1.5b here,
-  # which emits word salad). So check the tag exists before launching. Skipped
-  # when the server is unreachable (already warned above).
+  # which emits word salad). So check the tag exists before launching. (The
+  # server is reachable at this point; the wait above exits otherwise.)
   local tags
   if tags="$(curl -fsS --max-time 4 "$OLLAMA_API_BASE/api/tags" 2>/dev/null)"; then
     if ! printf '%s' "$tags" | grep -q "\"name\":\"${model#ollama/}\""; then
