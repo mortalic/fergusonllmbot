@@ -2,10 +2,11 @@
 #
 # fergusonllmbot — launch a coding agent against the nathan-legion Ollama box.
 #
-# Since 2026-12-21 the agent is OpenCode (https://opencode.ai): an open-source
-# terminal agent with a real tool loop. It reads and edits files, runs shell
-# commands, runs tests and iterates, and uses git, all against the local
-# qwen3-coder:30b-262k. Aider is kept as a fallback: BOT_ENGINE=aider.
+# The agent is OpenCode (https://opencode.ai): an open-source terminal agent
+# with a real tool loop. It reads and edits files, runs shell commands, runs
+# tests and iterates, and uses git, all against the local qwen3-coder:30b-262k.
+# (Aider was the engine before 2026-12-21; its code was removed from the repo
+# the same day. The README's "Why OpenCode, not Aider" keeps the history.)
 #
 # Usage:
 #   cd ~/code/some-project
@@ -23,9 +24,8 @@
 #   BOT_BRANCH=0 bot           # stay on whatever branch is checked out
 #   BOT_GUI=1 bot              # web UI instead of the terminal: http://<tailscale-ip>:8591, password-protected
 #   BOT_GUI=1 BOT_GUI_PORT=9000 BOT_GUI_BIND=0.0.0.0 BOT_GUI_PASSWORD=secret bot   # other port; every network; fixed password
-#   BOT_ENGINE=aider bot       # the pre-2026-12-21 Aider session (BOT_ADD_ALL, BOT_MAP_TOKENS apply only here)
 #
-# Anything else is passed straight to opencode (or to aider under BOT_ENGINE=aider).
+# Anything else is passed straight to opencode.
 #
 # In a git repo with an `origin` remote, bot fetches, starts a feature branch
 # bot/YYYYMMDD-HHMM off origin's default branch (unless you are already on a
@@ -40,25 +40,14 @@ set -euo pipefail
 # Default to the MagicDNS hostname; override with OLLAMA_API_BASE if needed.
 export OLLAMA_API_BASE="${OLLAMA_API_BASE:-http://nathan-legion:11434}"
 
-# --- engine ------------------------------------------------------------------
-ENGINE="${BOT_ENGINE:-opencode}"
-case "$ENGINE" in
-  opencode|aider) ;;
-  *) echo "error: BOT_ENGINE must be 'opencode' or 'aider' (got '$ENGINE')" >&2; exit 2;;
-esac
-
 # --- default model ---------------------------------------------------------
 # qwen3-coder:30b-262k is the agentic/tool-use model, a tag of qwen3-coder:30b
 # with num_ctx 262144 baked in (config/ollama/). One tag everywhere, so bot and
 # other clients share a single resident load. Override with BOT_MODEL or --model.
-# OpenCode names it ollama/<tag>, Aider ollama_chat/<tag>; either spelling is
-# accepted in BOT_MODEL and translated for the engine in use.
+# OpenCode names it ollama/<tag>; a bare tag or the old Aider spelling
+# ollama_chat/<tag> is accepted in BOT_MODEL and normalised.
 DEFAULT_MODEL="${BOT_MODEL:-ollama/qwen3-coder:30b-262k}"
-DEFAULT_MODEL="${DEFAULT_MODEL#ollama_chat/}"; DEFAULT_MODEL="${DEFAULT_MODEL#ollama/}"   # bare tag
-case "$ENGINE" in
-  opencode) DEFAULT_MODEL="ollama/$DEFAULT_MODEL";;
-  aider)    DEFAULT_MODEL="ollama_chat/$DEFAULT_MODEL";;
-esac
+DEFAULT_MODEL="${DEFAULT_MODEL#ollama_chat/}"; DEFAULT_MODEL="ollama/${DEFAULT_MODEL#ollama/}"
 
 # --- locate this repo (resolve the symlink in ~/.local/bin) ----------------
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -66,18 +55,10 @@ REPO_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 # install.sh links opencode into ~/.local/bin; its real home is ~/.opencode/bin.
 export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
 
-case "$ENGINE" in
-  opencode)
-    if ! command -v opencode >/dev/null 2>&1; then
-      echo "error: 'opencode' not found. Run this repo's ./install.sh first (or BOT_ENGINE=aider bot)." >&2
-      exit 127
-    fi;;
-  aider)
-    if ! command -v aider >/dev/null 2>&1; then
-      echo "error: 'aider' not found. Run BOT_INSTALL_AIDER=1 ./install.sh first." >&2
-      exit 127
-    fi;;
-esac
+if ! command -v opencode >/dev/null 2>&1; then
+  echo "error: 'opencode' not found. Run this repo's ./install.sh first." >&2
+  exit 127
+fi
 
 # Quick reachability hint (non-fatal) so failures are obvious.
 if ! curl -fsS --max-time 4 "$OLLAMA_API_BASE/api/version" >/dev/null 2>&1; then
@@ -89,21 +70,20 @@ fi
 # Default since 2026-12-17: BOT_YOLO=1. bot exists for unattended runs, and in
 # interactive mode a missed permission prompt looks exactly like the model
 # silently doing nothing. BOT_YOLO=0 restores the prompts.
-#   OpenCode: 1 -> --auto (approve everything not explicitly denied; the deny
-#             list below still applies), 2 -> --auto plus a rule denying every
-#             shell command, 0 -> OpenCode's own prompts for each edit and command.
-#   Aider:    see launch_aider.
+#   1 -> --auto (approve everything not explicitly denied; the deny list below
+#        still applies), 2 -> --auto plus rules denying every shell command and
+#        the execute (code-mode) tool, 0 -> OpenCode's own prompts for each edit
+#        and command.
 # BOT_DENY is a |-separated list of OpenCode shell patterns (whole-command
 # globs: `*` matches anything, a trailing `*` also matches the bare command).
 # The default refuses anything that needs root or a password, and force-pushes.
-# Under BOT_ENGINE=aider it is a Python regex instead (see aider_yolo.py).
 YOLO="${BOT_YOLO:-1}"
 case "$YOLO" in 0|1|2) ;; *) echo "error: BOT_YOLO must be 0, 1 or 2" >&2; exit 2;; esac
 DEFAULT_DENY='sudo|sudo *|su|su *|doas *|pkexec *|run0 *|git push --force*|git push -f*'
 
 # --- web UI: BOT_GUI ---------------------------------------------------------
-# BOT_GUI=1 serves the session to a browser instead of this terminal. Both
-# engines bind to this machine's Tailscale address by default so only tailnet
+# BOT_GUI=1 serves the session to a browser instead of this terminal. It
+# binds to this machine's Tailscale address by default so only tailnet
 # devices can connect; BOT_GUI_BIND=0.0.0.0 opens it to every network the
 # machine is on; BOT_GUI_PORT changes the port (default 8591, one session per port).
 GUI="${BOT_GUI:-0}"
@@ -120,11 +100,10 @@ gui_bind() {
 }
 
 # --- git: feature branch + commit/push cadence -----------------------------
-# The agent never pushes and never branches (Aider auto-commits each edit;
-# OpenCode commits only when the model decides to), so an unattended run piles
-# work onto whatever branch was checked out, and it exists only on this laptop
-# until someone remembers to push. When the working
-# directory is a git repo with an `origin` remote, bot now:
+# The agent never pushes and never branches (it commits only when the model
+# decides to), so an unattended run piles work onto whatever branch was checked
+# out, and it exists only on this laptop until someone remembers to push. When
+# the working directory is a git repo with an `origin` remote, bot:
 #   1. fetches origin and finds its default branch (origin/HEAD, else main/master);
 #   2. if the default branch (or a detached HEAD) is checked out, starts a feature
 #      branch bot/YYYYMMDD-HHMM from the default branch's tip (origin's tip, or
@@ -142,7 +121,7 @@ gui_bind() {
 # run with GIT_TERMINAL_PROMPT=0 and ssh BatchMode so they fail instead of hanging
 # on a password or passphrase prompt: set up credentials once (HTTPS: `gh auth
 # login && gh auth setup-git`; SSH: a key loaded in ssh-agent, or no passphrase).
-# Checkpoint commits use --no-verify, as Aider's own commits do by default.
+# Checkpoint commits use --no-verify so a failing hook cannot block the sweep.
 # Caveats: `git add -A` stages new files, so keep secrets in .gitignore; the
 # agent's /undo does not know about checkpoint commits, so use git directly.
 PUSH_EVERY="${BOT_PUSH_EVERY:-10}"
@@ -289,9 +268,8 @@ bot_cleanup() {
 if [ -n "$GIT_ROOT" ]; then
   bot_git_setup
   if [ "$PUSH_EVERY" -gt 0 ]; then
-    # Stage new files so the agent counts them as tracked (Aider: repo
-    # map, `/add .`, dirty commits). They would be committed at the first
-    # checkpoint tick anyway; staging now just makes them visible from turn one.
+    # Stage new files so the agent sees them as tracked from turn one. They
+    # would be committed at the first checkpoint tick anyway.
     git -C "$GIT_ROOT" add -A 2>/dev/null || true
     : >"$GIT_LOG"
     bot_push_loop &
@@ -302,7 +280,7 @@ fi
 
 
 # ============================================================================
-# engine: OpenCode (default)
+# engine: OpenCode
 # ============================================================================
 # OpenCode's settings live in config/opencode/opencode.json, which install.sh
 # symlinks to ~/.config/opencode/opencode.json (only the Ollama provider is
@@ -434,194 +412,4 @@ launch_opencode() {
   opencode ${subcmd:+"$subcmd"} --standalone ${auto+"${auto[@]}"} ${args+"${args[@]}"}
 }
 
-# ============================================================================
-# engine: Aider (BOT_ENGINE=aider) -- the pre-2026-12-21 session, unchanged
-# ============================================================================
-launch_aider() {
-SETTINGS="$REPO_DIR/config/aider.model.settings.yml"
-# The metadata file is a SEPARATE layer from the settings file: it carries
-# max_input_tokens, the budget Aider packs the prompt against. Passing it here
-# keeps it version-controlled instead of relying on ~/.aider.model.metadata.json
-# existing on each laptop -- if it is missing, Aider falls back to a generic
-# default unrelated to this box's num_ctx and silently overpacks the window.
-METADATA="$REPO_DIR/config/aider.model.metadata.json"
-
-# If the caller passed their own --model, don't add our default.
-want_default_model=1
-want_history=1
-want_map=1
-for a in "$@"; do
-  case "$a" in
-    --model|--model=*)         want_default_model=0;;
-    --max-chat-history-tokens) want_history=0;;
-    --map-tokens|--map-tokens=*) want_map=0;;
-  esac
-done
-
-# --- chat history budget ---------------------------------------------------
-# Aider computes max_chat_history_tokens as
-#     min(max(max_input_tokens / 16, 1024), 8192)          (aider/models.py)
-# The 8192 is a HARD ceiling, so our 245,760-token input budget still gets
-# compacted at 8K -- the big window never reaches the conversation. Worse, the
-# summarizer is ChatSummary([weak_model, main_model]) and we deliberately set
-# weak == main, so every compaction is a full 30b inference at 7-24 tok/s.
-# Raising this makes the bot both smarter (real history, not a lossy summary)
-# and faster (far fewer summarization stalls). Override with BOT_HISTORY_TOKENS.
-# 131072 since 2026-12-07: the box is dedicated to bot, and history is appended
-# at the END of the prompt, so a longer history costs only the delta in prefill
-# (Ollama reuses the KV prefix). Compaction, by contrast, invalidates it.
-HISTORY_TOKENS="${BOT_HISTORY_TOKENS:-131072}"
-
-# --- repo map budget -------------------------------------------------------
-# Aider never hands the model the whole working tree. It hands it a repo MAP: a
-# tree-sitter summary of every tracked file (paths, classes, signatures) ranked
-# by relevance, and the model asks for the files it wants to see in full (under
-# BOT_YOLO those requests are auto-approved). Aider's default map is 1,024
-# tokens, sized for 8K-context models. Against our 245,760-token input budget
-# that is under half a percent of the window, so on a mid-size repo the model
-# sees only a sliver of the codebase and does not know what to ask for. 16384
-# gives a near-complete map of a small-to-medium repo and is the single change
-# that makes Aider behave most like Claude Code's "sees the whole folder".
-# Cost: the map sits ahead of the chat history in the prompt, so each refresh
-# (a file changed) re-prefills everything after it. Tens of seconds at this
-# box's prefill speed. Override with BOT_MAP_TOKENS; 0 disables the map.
-MAP_TOKENS="${BOT_MAP_TOKENS:-16384}"
-
-# --- yolo mode -------------------------------------------------------------
-# Default since 2026-12-17: BOT_YOLO=1. bot exists for unattended runs, and in
-# interactive mode a missed "Create new file?" prompt looks exactly like the
-# model silently doing nothing. BOT_YOLO=0 restores the prompts.
-# BOT_YOLO=1 is the equivalent of copilot --yolo / Claude Code bypassPermissions:
-# Aider stops asking before adding files, creating files, or running the shell
-# commands the model proposes. Aider still auto-commits every edit, so anything
-# it does is one `git revert` away. BOT_YOLO=2 is the same but keeps the shell
-# safety net: edits are unattended, suggested shell commands are not run.
-#
-# Aider's --yes-always alone does NOT run shell commands: "Run shell command?" is
-# the one prompt it answers "no" to under --yes-always (explicit_yes_required in
-# aider/io.py), silently, so a proposed `git push` or test run never happened.
-# For BOT_YOLO=1 we therefore launch Aider through aider_yolo.py, which answers
-# that prompt "yes" unless the command matches BOT_DENY (default: sudo, su,
-# doas, pkexec, run0 -- anything that needs a password or root). The shim runs
-# on the Python of Aider's own uv tool env, so there is still nothing to install.
-YOLO_ARGS=()
-LAUNCHER=(aider)
-# The Python of Aider's own uv tool env: runs the yolo shim, and checks for the
-# browser extra under BOT_GUI. Empty if it cannot be found.
-AIDER_PY="$(dirname "$(readlink -f "$(command -v aider)")")/python"
-[ -x "$AIDER_PY" ] || AIDER_PY=""
-case "${BOT_YOLO:-1}" in
-  1) YOLO_ARGS=(--yes-always)
-     if [ -n "$AIDER_PY" ]; then
-       LAUNCHER=("$AIDER_PY" "$REPO_DIR/aider_yolo.py")
-     else
-       echo "warning: can't find Aider's python next to $(command -v aider);" >&2
-       echo "         BOT_YOLO=1 will edit unattended but Aider will skip shell commands" >&2
-     fi;;
-  2) YOLO_ARGS=(--yes-always --no-suggest-shell-commands);;
-esac
-
-# --- web chat: BOT_GUI -------------------------------------------------------
-# BOT_GUI=1 runs the same session in Aider's browser mode (a Streamlit page)
-# instead of this terminal. Everything else here still applies: same model,
-# settings, pinned files, yolo shim, feature branch and push loop. Verified
-# 2026-12-17: edits are applied and committed from the page, and under
-# BOT_YOLO=1 the shim runs model-proposed shell commands (their output appears
-# in this terminal, not on the page). Needs the aider-chat[browser] extra,
-# which install.sh installs; Aider's GUI also requires a git repo.
-#
-# The page has NO login: whoever can reach the port can edit this repo as you,
-# and with BOT_YOLO=1 run commands as you. So it binds to this machine's
-# Tailscale address by default and is reachable only from the tailnet, at
-# http://<this-host>:8591. BOT_GUI_BIND=0.0.0.0 opens it to every network this
-# machine is on (the home LAN); BOT_GUI_PORT changes the port. Ctrl-C here
-# stops it. Only one session per port: a second one needs another BOT_GUI_PORT.
-GUI_ARGS=()
-if [ "${BOT_GUI:-0}" != 0 ]; then
-  if [ -n "$AIDER_PY" ] && ! "$AIDER_PY" -c 'import streamlit' >/dev/null 2>&1; then
-    echo "error: BOT_GUI needs Aider's browser extra (aider-chat[browser]); rerun $REPO_DIR/install.sh" >&2
-    exit 1
-  fi
-  GUI_BIND="${BOT_GUI_BIND:-}"
-  if [ -z "$GUI_BIND" ]; then
-    GUI_BIND="$(tailscale ip -4 2>/dev/null | head -n 1)" || true
-    if [ -z "$GUI_BIND" ]; then
-      echo "warning: can't find this machine's Tailscale address; the web chat will listen on every network (0.0.0.0)" >&2
-      GUI_BIND=0.0.0.0
-    fi
-  fi
-  export STREAMLIT_SERVER_HEADLESS=true           # don't try to open a browser here
-  export STREAMLIT_SERVER_ADDRESS="$GUI_BIND"
-  export STREAMLIT_SERVER_PORT="${BOT_GUI_PORT:-8591}"
-  GUI_ARGS=(--gui)
-  echo "bot: web chat at http://$(hostname -s):$STREAMLIT_SERVER_PORT/ (listening on $GUI_BIND); Ctrl-C here to stop" >&2
-fi
-
-# --- persistent per-project context ----------------------------------------
-# Aider has no memory feature; --read is the sanctioned stand-in -- a read-only
-# file pinned into every request. We auto-pin these when the project has them.
-# They stay READ-ONLY here on purpose: scripts/memory-sync opens MEMORY.md
-# editable when it is time to WRITE, which is the only place that should.
-# config/CONVENTIONS.md is pinned in EVERY session: it tells the model it is in
-# Aider with a real repo, that edits need SEARCH/REPLACE blocks, and that git
-# commits and pushes are automatic. Without it the 30b, when asked to "save,
-# commit and push", decides it is "in a chat interface without repository
-# access" and writes files "as if", in a format Aider cannot apply (2026-12-17).
-READ_ARGS=(--read "$REPO_DIR/config/CONVENTIONS.md")
-for ctx in CONVENTIONS.md MEMORY.md; do
-  [ -f "$ctx" ] && READ_ARGS+=(--read "$ctx")
-done
-
-# --- BOT_ADD_ALL: `/add .` on launch -----------------------------------------
-# Puts every tracked file in the chat instead of relying on the repo map and the
-# model asking for files. Right for small repos (README: fits up to ~1 MB of
-# source); on big ones it burns the context budget and slows every turn. Aider
-# runs /commands from a file at launch via --load; a caller's own --load wins.
-LOAD_ARGS=()
-if [ "${BOT_ADD_ALL:-0}" != 0 ]; then
-  want_load=1
-  for a in "$@"; do case "$a" in --load|--load=*) want_load=0;; esac; done
-  if [ "$want_load" -eq 1 ]; then
-    BOT_LOAD_FILE="$(mktemp "${TMPDIR:-/tmp}/bot-load.XXXXXX")"
-    printf '/add .\n' >"$BOT_LOAD_FILE"
-    LOAD_ARGS=(--load "$BOT_LOAD_FILE")
-  fi
-fi
-
-# --- stay offline apart from Ollama --------------------------------------------
-# Found 2026-12-21 while auditing traffic: a BOT_GUI Aider session from
-# 2026-12-17 was still holding a connection to an AWS address. Aider's analytics
-# (PostHog) had been switched ON because its one-time opt-in prompt was answered
-# by --yes-always (~/.aider/analytics.json: asked_opt_in true, not disabled).
-# Aider also checks PyPI for a new version at start, litellm fetches its model
-# price table from GitHub, and Streamlit sends usage stats. None of that is
-# wanted in a self-hosted experiment; all four are switched off here.
-PRIVACY_ARGS=(--no-analytics --no-check-update)
-export LITELLM_LOCAL_MODEL_COST_MAP=True
-export STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
-
-set -- --model-settings-file "$SETTINGS" --model-metadata-file "$METADATA" \
-       ${READ_ARGS+"${READ_ARGS[@]}"} ${YOLO_ARGS+"${YOLO_ARGS[@]}"} "${PRIVACY_ARGS[@]}" \
-       ${LOAD_ARGS+"${LOAD_ARGS[@]}"} ${GUI_ARGS+"${GUI_ARGS[@]}"} "$@"
-if [ "$want_history" -eq 1 ]; then
-  set -- --max-chat-history-tokens "$HISTORY_TOKENS" "$@"
-fi
-if [ "$want_map" -eq 1 ]; then
-  set -- --map-tokens "$MAP_TOKENS" "$@"
-fi
-if [ "$want_default_model" -eq 1 ]; then
-  set -- --model "$DEFAULT_MODEL" "$@"
-fi
-
-# Not exec: bot_cleanup (final checkpoint + push, stop the loop) must run after
-# Aider exits. Without a git repo there is nothing to clean up and this is exec.
-if [ -z "$GIT_ROOT" ]; then
-  exec "${LAUNCHER[@]}" "$@"
-fi
-"${LAUNCHER[@]}" "$@"
-}
-
-case "$ENGINE" in
-  opencode) launch_opencode "$@";;
-  aider)    launch_aider "$@";;
-esac
+launch_opencode "$@"

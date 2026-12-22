@@ -6,8 +6,7 @@
 #   system    sudo dnf upgrade --refresh         RPMs: kernel, KDE, NVIDIA driver, ...
 #   flatpak   flatpak update                     Flathub apps (user + system installs)
 #   firmware  fwupdmgr refresh/update            BIOS and device firmware (often nothing)
-#   agent     opencode upgrade                   the agent behind `bot`; also
-#             uv tool upgrade aider-chat if Aider (BOT_ENGINE=aider) is installed
+#   agent     opencode upgrade                   the agent behind `bot`
 #   ollama    official installer, only if a newer release exists
 #   models    ollama pull every local model, then rebuild the repo's derived
 #             tags (config/ollama/*.Modelfile) if their base weights changed
@@ -56,7 +55,6 @@ DRY_RUN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)      DRY_RUN=1;;
-    --skip-aider)   SKIP[agent]=1;;          # old name for the step
     --skip-*)       SKIP["${1#--skip-}"]=1;;
     --only=*)       ONLY="${1#--only=}";;
     --only)         shift; ONLY="${1:-}"; [ -n "$ONLY" ] || { echo "error: --only needs a value, e.g. --only ollama,models" >&2; exit 2; };;
@@ -65,7 +63,6 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-ONLY="${ONLY//aider/agent}"              # old name for the step
 for s in "${!SKIP[@]}"; do
   case " ${ALL_STEPS[*]} " in *" $s "*) ;; *) echo "error: unknown step in --skip-$s (steps: ${ALL_STEPS[*]})" >&2; exit 2;; esac
 done
@@ -157,7 +154,7 @@ if want firmware; then
   fi
 fi
 
-# --- 4. the agent: opencode (+ aider if present) ----------------------------
+# --- 4. the agent: opencode --------------------------------------------------
 if want agent; then
   section "OpenCode (the agent behind bot)"
   export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
@@ -179,19 +176,6 @@ if want agent; then
     fi
   else
     log "opencode not installed; skipping (run install.sh)"
-  fi
-  if command -v aider >/dev/null && command -v uv >/dev/null; then
-    section "Aider (BOT_ENGINE=aider fallback, uv tool)"
-    AIDER_BEFORE="$(aider --version 2>/dev/null | awk '{print $NF}')"
-    run uv self update                 || warn "uv self update failed (fine if uv came from a package manager)"
-    run uv tool upgrade aider-chat     || fail "uv tool upgrade aider-chat"
-    AIDER_AFTER="$(aider --version 2>/dev/null | awk '{print $NF}')"
-    if [ "$AIDER_BEFORE" != "$AIDER_AFTER" ]; then
-      log "aider $AIDER_BEFORE -> $AIDER_AFTER"
-      NOTES+=("aider upgraded $AIDER_BEFORE -> $AIDER_AFTER; re-check config/aider.model.settings.yml still loads (BOT_ENGINE=aider bot --show-model-warnings)")
-    else
-      log "aider $AIDER_AFTER (unchanged)"
-    fi
   fi
 fi
 

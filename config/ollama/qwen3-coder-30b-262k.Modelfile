@@ -1,12 +1,11 @@
 # Ollama Modelfile: qwen3-coder:30b with its 262,144-token context BAKED IN.
 #
-# Why: the `bot` path has four token layers (Aider settings, Aider metadata,
-# the num_ctx Ollama loads with, the model's architectural max), and a mismatch
-# at any one silently truncates. Baking num_ctx into the model tag makes the
-# SERVER authoritative, so a client that sends no num_ctx (ferguson-assistant,
-# Claude Code via the Anthropic-compatible API, curl) still gets the full window
-# instead of Ollama's 2048 default. Aider still sends num_ctx explicitly; the
-# values agree, so that is harmless.
+# Why: context can be clamped at several layers (a client's own num_ctx or
+# limit settings, the num_ctx Ollama loads with, the model's architectural
+# max), and a mismatch at any one silently truncates. Baking num_ctx into the
+# model tag makes the SERVER authoritative, so a client that sends no num_ctx
+# (OpenCode via the OpenAI-compatible API, ferguson-assistant, curl) still gets
+# the full window instead of Ollama's 2048 default.
 #
 # Weights are shared with qwen3-coder:30b (same blobs) -- no extra disk.
 #

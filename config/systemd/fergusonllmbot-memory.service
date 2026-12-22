@@ -11,7 +11,7 @@ Type=oneshot
 # rewrites this path if the repo lives somewhere other than ~/src.
 ExecStart=%h/src/fergusonllmbot/scripts/memory-sync-all
 
-# install.sh links opencode (and uv puts aider) into ~/.local/bin, which a
+# install.sh links opencode into ~/.local/bin, which a
 # systemd unit does NOT inherit; ~/.opencode/bin is where the binary really lives.
 Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
 

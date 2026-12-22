@@ -11,4 +11,5 @@ venv/
 # OS / editor
 .DS_Store
 *.swp
+# Leftovers from the Aider era (removed 2026-12-21); clones that ran it still have these.
 .aider*

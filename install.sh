@@ -9,7 +9,6 @@
 #      ~/.config/opencode/ so every laptop runs the same settings
 #      (Ollama only, the 262k model, update checks and sharing off).
 #   3. Symlinks this repo's `bot` launcher, `update-all` and `bot-netwatch` into ~/.local/bin.
-#   4. Optionally (BOT_INSTALL_AIDER=1) installs Aider via uv for BOT_ENGINE=aider.
 #
 # After this, open a terminal in ANY repo and run `bot`.
 #
@@ -54,19 +53,14 @@ echo "==> Linked $LOCAL_BIN/update-all -> $REPO_DIR/scripts/update-all"
 ln -sf "$REPO_DIR/scripts/bot-netwatch" "$LOCAL_BIN/bot-netwatch"
 echo "==> Linked $LOCAL_BIN/bot-netwatch -> $REPO_DIR/scripts/bot-netwatch"
 
-# 4) Aider (optional fallback: BOT_ENGINE=aider bot) -------------------------
-# uv manages its own Python and an isolated tool env. Python 3.12 pinned:
-# newer Pythons lack prebuilt numpy wheels. [browser] adds the Streamlit web
-# chat (BOT_GUI=1, Aider engine only).
-if [ "${BOT_INSTALL_AIDER:-0}" != 0 ]; then
-  if ! command -v uv >/dev/null 2>&1; then
-    echo "==> Installing uv (single static binary, manages its own Python)..."
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-  fi
-  echo "==> Installing/updating Aider via uv (isolated environment, Python 3.12)..."
-  uv tool install --force --python 3.12 'aider-chat[browser]'
-elif command -v aider >/dev/null 2>&1; then
-  echo "==> Aider is still installed; BOT_ENGINE=aider bot uses it. (BOT_INSTALL_AIDER=1 ./install.sh updates it.)"
+# 4) Aider leftovers (the engine before 2026-12-21) ---------------------------
+# Aider is no longer part of this repo. Remove the home symlinks that pointed
+# at its config here (they would dangle), and say how to uninstall the tool.
+for f in "$HOME/.aider.model.settings.yml" "$HOME/.aider.model.metadata.json"; do
+  if [ -L "$f" ] && [ ! -e "$f" ]; then rm -f "$f"; echo "==> removed dangling $f"; fi
+done
+if command -v aider >/dev/null 2>&1; then
+  echo "==> Aider is still installed but no longer used; remove it with: uv tool uninstall aider-chat"
 fi
 
 # 5) PATH check -------------------------------------------------------------

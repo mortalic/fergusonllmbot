@@ -5,8 +5,7 @@ history: decisions and why they were made, constraints, gotchas that cost real
 time, and conventions discovered the hard way.
 
 Maintained by `fergusonllmbot/scripts/memory-sync`; loaded into every `bot`
-session (OpenCode `instructions`, or `--read` under the Aider engine). Keep
-entries short and factual.
+session through OpenCode's `instructions` list. Keep entries short and factual.
 
 ## Decisions
 
@@ -30,12 +29,13 @@ entries short and factual.
   unattended agent. Claude Code against Ollama's Anthropic-compatible API worked
   but the client is closed and phones home, which the self-hosted experiment
   rules out. OpenCode is MIT, a single binary, and has a real permission
-  system. `BOT_ENGINE=aider` keeps the old path as a fallback.
+  system. The Aider code was removed from the repo the same day; the README's
+  "Why OpenCode, not Aider" section keeps the history.
 - memory-sync runs the model in a throwaway temp-dir copy, with shell and the
   `execute` (code-mode) tool denied and edits allowed only to `MEMORY.md`,
   because under Aider `--yes` the 30b once emitted an edit to
-  `scripts/memory-sync` itself and it was applied. Under OpenCode, with shell
-  alone denied, the 30b reached for `execute` to run child_process; deny both.
+  `scripts/memory-sync` itself and it was applied. With shell alone denied,
+  the 30b reached for `execute` to run child_process; deny both.
 
 ## Gotchas
 
@@ -55,9 +55,9 @@ entries short and factual.
   the device. `config/opencode/AGENTS.md` now states its capabilities plainly
   and forbids those replies; a fresh session is needed, the old one anchors on
   the refusal. Concrete first steps in the prompt also help.
-- To tell which engine a laptop is really running, read `journalctl -u ollama`
-  on nathan-legion: OpenCode calls `/v1/chat/completions`, Aider
-  (`ollama_chat/`) calls `/api/chat`; the laptop shows as its Tailscale IP.
+- To see what a laptop is really running, read `journalctl -u ollama` on
+  nathan-legion: OpenCode calls `/v1/chat/completions`; the laptop shows as
+  its Tailscale IP.
 - GIT_TERMINAL_PROMPT=0 only covers HTTPS. On a laptop that pushes over SSH, a
   passphrase-locked key with no agent stalls the background push on a hidden
   prompt, so the push loop also sets `ssh -o BatchMode=yes` and the failure is
@@ -91,60 +91,3 @@ entries short and factual.
 - Run flatpak update per installation (sudo --system, then --user). Plain
   `flatpak update` asks polkit for a password twice and fails the step on
   a typo; sudo is already cached from the dnf step.
-
-## Aider engine (`BOT_ENGINE=aider`) only
-
-Everything below describes the pre-2026-12-21 Aider path and applies only
-when it is selected.
-
-- Aider has prompts, not a permission system. `--yes-always` answers "Run
-  shell command?" with a silent "no" (it is the one prompt flagged
-  explicit_yes_required), so a yolo session that proposed `git push` or a test
-  run looked like it ran it and never did (found 2026-12-12). BOT_YOLO=1 runs
-  Aider through aider_yolo.py, which answers yes unless the block matches
-  BOT_DENY (a Python regex here); BOT_YOLO=2 adds --no-suggest-shell-commands.
-- The 30b uses `edit_format: whole`. Under "diff" it answered requests for a
-  new file with the filename and a plain fenced block, which the diff coder
-  cannot apply; Aider printed nothing and no file appeared, which read as "it
-  refuses to write files". With whole, the same prompt applied and committed.
-- Asked for git operations, the 30b decided it was "in a chat interface
-  without repository access" and wrote files "as if", in prose Aider cannot
-  apply. Under whole nothing it writes is executed, so the pinned conventions
-  tell it plainly: only SEARCH/REPLACE blocks create files, it cannot run
-  commands, and commits and pushes are automatic.
-- Aider sends its edit-format tutorial (get_factorial / mathweb/flask/app.py)
-  as fake chat turns; the 30b mistook them for the real conversation and asked
-  for a file that does not exist. Settings use examples_as_sys_msg: true. If
-  the model ever mentions mathweb/flask/app.py, it is confused, not reading
-  your repo.
-- Aider scans every chat file for a line starting with three backticks and,
-  finding one, switches the model to an alternate fence (four backticks, then
-  <source>). The 30b ignores that and keeps writing triple backticks, so every
-  edit is dropped without a message. A fenced example in this pinned file
-  broke edits in every session (found 2026-12-17 in vaultmark). Do not put
-  fenced code in files Aider pins.
-- Aider's default --map-tokens is 1024, sized for 8K models; at a 245K input
-  budget the 30b saw a sliver of a mid-size repo and did not know which files
-  to ask for. `bot` passes 16384 (BOT_MAP_TOKENS; 0 disables). The map is how
-  Aider "sees the folder"; the model only gets full files it asks for.
-- Aider caps `max_chat_history_tokens` at 8192 regardless of budget; `bot`
-  passes 131072 explicitly or the big window never reaches the conversation.
-- Aider does not resume a truncated reply. "Output tokens: ~7,228 of 8,192 --
-  possibly exceeded output limit!" with ~9K of input means the reply, not the
-  window, hit the cap, and edits in the tail were lost.
-- Aider replaces a model's settings wholesale from `--model-settings-file`; it
-  does not merge. Omitting `max_tokens` once dropped Ollama to num_predict=128.
-- `~/.aider.conf.yml` keys that `bot` does not override still apply. A stale
-  `weak-model:` there silently beat the settings file for months (found
-  2026-12-07). The home model files are symlinks into this repo's `config/`.
-- Ollama's renderer leaves a trailing assistant message open, so continuation
-  works when supports_assistant_prefill: true is set in the metadata file.
-- Aider reads a multi-line paste as ONE input. Pasting several slash commands
-  runs only the first, with the rest as its arguments. Enter them one at a time.
-- Staging (`git add -A`, `/git add .`) makes new files count as tracked for
-  Aider from the first turn: repo map, `/add .`, dirty commits. BOT_ADD_ALL=1
-  writes a one-line /commands file and passes it with --load so every tracked
-  file is in the chat; a caller's own --load wins.
-- `-m` is Aider's --message, not --model, so `bot -m <model>` under Aider sends
-  the model name as a one-shot prompt; use --model there. (Under OpenCode bot
-  treats -m/--model as the model.)
