@@ -160,6 +160,8 @@ if [ "$ENGINE" = opencode ]; then
   # git when the shell was denied, 2026-12-21).
   # The project config in the repo is not seen: the sandbox is outside the repo.
   export OPENCODE_CONFIG_CONTENT
+  # Offline apart from Ollama: no model-catalogue fetch, no update check (see bot).
+  export OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1
   OPENCODE_CONFIG_CONTENT="$(printf '{"model":"ollama/%s","small_model":"ollama/%s","provider":{"ollama":{"options":{"baseURL":"%s/v1"}}},"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"edit","resource":"*MEMORY.md","effect":"allow"}]}' \
       "$MODEL" "$MODEL" "$OLLAMA_API_BASE")"
   ( cd "$WORK" && timeout "$TIMEOUT_SECS" opencode run --standalone --auto --archived \

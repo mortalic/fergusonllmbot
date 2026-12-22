@@ -257,6 +257,57 @@ be approved in the browser.
   the only network the client touches is the Ollama endpoint. Updates come from
   `scripts/update-all`.
 
+## Network: what a session actually talks to
+
+The experiment requires the model to be self-hosted and the agent to stay
+offline apart from it. Measured on 2026-12-21 with `tcpdump` (DNS questions and
+every outbound TCP connection, host-wide) plus per-process socket polling,
+during one-shot `bot run` sessions on nathan-legion:
+
+| Destination | What | Status |
+|---|---|---|
+| Ollama host, port 11434 | the model | expected |
+| loopback | OpenCode's own client/server | expected |
+| `models.opencode.ai` (Cloudflare), one HTTPS GET | OpenCode's model catalogue, refreshed when its cache is stale | **disabled** by `bot` via `OPENCODE_DISABLE_MODELS_FETCH=1`; Ollama tags come from `/api/tags`, and a session with no catalogue cached at all was verified to work |
+| opencode.ai update check | autoupdate | off (`autoupdate: false` in config and `OPENCODE_DISABLE_AUTOUPDATE=1` from `bot`) |
+| share links | `share: "disabled"` in config | off |
+
+Things that DO reach out, once, and are not part of a session: `install.sh`
+downloads the OpenCode installer from opencode.ai, and OpenCode's first run
+downloads ripgrep and its pty helper from GitHub into `~/.cache/opencode/bin`.
+`update-all` is the only other thing that talks to the internet, on purpose.
+
+Two more things the audit turned up, both fixed on 2026-12-21:
+
+- **The plain `opencode` CLI starts a background service.** Commands such as
+  `opencode models` spawn `opencode serve --service` on port 49374, which
+  outlives the command, fetches the catalogue and keeps a TLS connection to
+  Cloudflare open. `bot` never uses that service (`--standalone` for terminal
+  sessions, a private `serve` for the web UI). If you have run bare `opencode`
+  commands, `opencode service stop` ends it.
+- **The Aider engine had analytics ON.** Aider's one-time opt-in prompt was
+  answered by `--yes-always`, so every Aider session since reported to PostHog;
+  Aider also checked PyPI for updates, litellm fetched its price table from
+  GitHub, and the Streamlit web chat sent usage stats. `BOT_ENGINE=aider` now
+  passes `--no-analytics --no-check-update` and sets
+  `LITELLM_LOCAL_MODEL_COST_MAP=True` and
+  `STREAMLIT_BROWSER_GATHER_USAGE_STATS=false`. To make the analytics choice
+  permanent outside `bot` too, run `aider --analytics-disable` once.
+
+Verify it yourself on any laptop with the bundled watcher, in a second
+terminal while `bot` runs:
+
+```
+bot-netwatch            # until Ctrl-C
+bot-netwatch 600        # for ten minutes
+```
+
+It prints every DNS name looked up, every outbound connection (classed `local`
+or `SUSPECT`), and a per-process table so you can tell the agent's own
+connections from, say, a browser tab or the OS update check. With passwordless
+`sudo` it uses tcpdump and catches connections shorter than a second; without,
+it falls back to polling sockets and says so.
+
 ## Why OpenCode, not Aider (2026-12-21)
 
 Aider is a pair programmer: one prompt, one reply with edit blocks, apply,

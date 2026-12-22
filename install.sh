@@ -8,7 +8,7 @@
 #   2. Links this repo's OpenCode config and instructions into
 #      ~/.config/opencode/ so every laptop runs the same settings
 #      (Ollama only, the 262k model, update checks and sharing off).
-#   3. Symlinks this repo's `bot` launcher and `update-all` into ~/.local/bin.
+#   3. Symlinks this repo's `bot` launcher, `update-all` and `bot-netwatch` into ~/.local/bin.
 #   4. Optionally (BOT_INSTALL_AIDER=1) installs Aider via uv for BOT_ENGINE=aider.
 #
 # After this, open a terminal in ANY repo and run `bot`.
@@ -46,11 +46,13 @@ done
 echo "==> Linked $CFG_DIR/{opencode.json,AGENTS.md} -> $REPO_DIR/config/opencode/"
 
 # 3) the `bot` launcher and update-all ----------------------------------------
-chmod +x "$REPO_DIR/bot" "$REPO_DIR/scripts/update-all"
+chmod +x "$REPO_DIR/bot" "$REPO_DIR/scripts/update-all" "$REPO_DIR/scripts/bot-netwatch"
 ln -sf "$REPO_DIR/bot" "$LOCAL_BIN/bot"
 echo "==> Linked $LOCAL_BIN/bot -> $REPO_DIR/bot"
 ln -sf "$REPO_DIR/scripts/update-all" "$LOCAL_BIN/update-all"
 echo "==> Linked $LOCAL_BIN/update-all -> $REPO_DIR/scripts/update-all"
+ln -sf "$REPO_DIR/scripts/bot-netwatch" "$LOCAL_BIN/bot-netwatch"
+echo "==> Linked $LOCAL_BIN/bot-netwatch -> $REPO_DIR/scripts/bot-netwatch"
 
 # 4) Aider (optional fallback: BOT_ENGINE=aider bot) -------------------------
 # uv manages its own Python and an isolated tool env. Python 3.12 pinned:

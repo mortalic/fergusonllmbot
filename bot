@@ -365,6 +365,14 @@ launch_opencode() {
   rules+="$sep{\"action\":\"edit\",\"resource\":\"MEMORY.md\",\"effect\":\"deny\"},{\"action\":\"edit\",\"resource\":\"*/MEMORY.md\",\"effect\":\"deny\"}"
 
   export OPENCODE_CONFIG_CONTENT
+  # Keep the session offline apart from Ollama. Measured 2026-12-21 with
+  # tcpdump: the only outbound connection OpenCode made was one HTTPS GET of
+  # its model catalogue (models.opencode.ai, Cloudflare) when its cache was
+  # stale. Ollama models are discovered from /api/tags, not the catalogue, so
+  # the fetch is unnecessary here; sessions work with no catalogue cached at
+  # all. Autoupdate is already off in opencode.json; the env var is belt and
+  # braces for a laptop whose config symlink is missing.
+  export OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1
   OPENCODE_CONFIG_CONTENT="$(printf '{"model":"%s","small_model":"%s","provider":{"ollama":{"options":{"baseURL":"%s/v1"}}},"permissions":[%s]}' \
       "$(json_escape "$model")" "$(json_escape "$model")" "$(json_escape "$OLLAMA_API_BASE")" "$rules")"
 
@@ -580,8 +588,20 @@ if [ "${BOT_ADD_ALL:-0}" != 0 ]; then
   fi
 fi
 
+# --- stay offline apart from Ollama --------------------------------------------
+# Found 2026-12-21 while auditing traffic: a BOT_GUI Aider session from
+# 2026-12-17 was still holding a connection to an AWS address. Aider's analytics
+# (PostHog) had been switched ON because its one-time opt-in prompt was answered
+# by --yes-always (~/.aider/analytics.json: asked_opt_in true, not disabled).
+# Aider also checks PyPI for a new version at start, litellm fetches its model
+# price table from GitHub, and Streamlit sends usage stats. None of that is
+# wanted in a self-hosted experiment; all four are switched off here.
+PRIVACY_ARGS=(--no-analytics --no-check-update)
+export LITELLM_LOCAL_MODEL_COST_MAP=True
+export STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+
 set -- --model-settings-file "$SETTINGS" --model-metadata-file "$METADATA" \
-       ${READ_ARGS+"${READ_ARGS[@]}"} ${YOLO_ARGS+"${YOLO_ARGS[@]}"} \
+       ${READ_ARGS+"${READ_ARGS[@]}"} ${YOLO_ARGS+"${YOLO_ARGS[@]}"} "${PRIVACY_ARGS[@]}" \
        ${LOAD_ARGS+"${LOAD_ARGS[@]}"} ${GUI_ARGS+"${GUI_ARGS[@]}"} "$@"
 if [ "$want_history" -eq 1 ]; then
   set -- --max-chat-history-tokens "$HISTORY_TOKENS" "$@"
