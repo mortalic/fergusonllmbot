@@ -63,7 +63,7 @@ summarise() {
     grep -oE ' (A|AAAA|HTTPS)\? [^ ]+' "$TCP_LOG" | awk '{print $2}' | sed 's/\.$//' | sort | uniq -c | sort -rn \
       | awk '{printf "  %5d  %s\n",$1,$2}'
     echo; echo "-- outbound TCP connections (any process) --"
-    grep -E 'Flags \[S\]' "$TCP_LOG" | sed -E 's/.* > ([^ ]+): Flags.*/\1/' | sed -E 's/\.([0-9]+)$/ \1/; s/^\[?([0-9a-f.:]+)\]?[.:]([0-9]+)$/\1 \2/' \
+    grep -E 'Flags \[S\]' "$TCP_LOG" | sed -E 's/.* > ([^ ]+): Flags.*/\1/' | sed -E 's/^(.*)\.([0-9]+)$/\1 \2/' \
       | sort | uniq -c | sort -rn | while read -r n ip port; do
         if is_local "$ip"; then cls=local; else cls=SUSPECT; fi
         name="$(getent hosts "$ip" 2>/dev/null | awk '{print $2}' | head -1)"
@@ -73,7 +73,7 @@ summarise() {
   echo; echo "-- remote endpoints per agent process (ss polling, ${SS_SAMPLES:-0} samples) --"
   awk '$1 ~ /^(tcp|udp)$/ && $6 !~ /^(\*|0\.0\.0\.0|\[::\]):/ {print $6, $7}' "$SS_LOG" \
     | sed -E 's/users:\(\("([^"]+)".*/\1/' | sort | uniq -c | sort -rn | while read -r n ep proc; do
-      ip="${ep%:*}"; ip="${ip#[}"; ip="${ip%]}"; port="${ep##*:}"
+      ip="$(sed -E 's/^\[?([^]]*)\]?:[0-9]+$/\1/' <<<"$ep")"; port="${ep##*:}"
       if is_local "$ip"; then cls=local; else cls=SUSPECT; fi
       printf "  %5d  %-8s %-10s %s:%s\n" "$n" "$cls" "${proc:-?}" "$ip" "$port"
     done
@@ -87,8 +87,8 @@ summarise() {
   fi
 }
 summarise_classes() {  # same classification, text only, for the verdict line
-  { grep -E 'Flags \[S\]' "$TCP_LOG" | sed -E 's/.* > ([^ ]+): Flags.*/\1/' | sed -E 's/\.[0-9]+$//; s/^\[?([0-9a-f.:]+)\]?[.:][0-9]+$/\1/'
-    awk '$1 ~ /^(tcp|udp)$/ && $6 !~ /^(\*|0\.0\.0\.0|\[::\]):/ {print $6}' "$SS_LOG" | sed -E 's/:[0-9]+$//; s/^\[//; s/\]$//'; } \
+  { grep -E 'Flags \[S\]' "$TCP_LOG" | sed -E 's/.* > ([^ ]+): Flags.*/\1/' | sed -E 's/^(.*)\.[0-9]+$/\1/'
+    awk '$1 ~ /^(tcp|udp)$/ && $6 !~ /^(\*|0\.0\.0\.0|\[::\]):/ {print $6}' "$SS_LOG" | sed -E 's/^\[?([^]]*)\]?:[0-9]+$/\1/'; } \
     | sort -u | while read -r ip; do [ -n "$ip" ] && { is_local "$ip" && echo local || echo SUSPECT; }; done
 }
 
