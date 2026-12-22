@@ -583,3 +583,12 @@ observed when Claude Code sent no context size.
 > Local models are not Claude. Expect slower, less polished results than Claude Code,
 > and expect tool-call mistakes to grow with context. `qwen3-coder:30b` is the only
 > one of these worth running agentically.
+
+## License
+
+Copyright (C) 2026 Nathan Ferguson.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. See [LICENSE](LICENSE) for the full text.
