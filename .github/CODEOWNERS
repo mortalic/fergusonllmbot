@@ -1,0 +1,13 @@
+# Code owners: every path in this repository.
+#
+# GitHub uses this file in two ways:
+#   1. Pull requests automatically request a review from the owner.
+#   2. With branch protection ("Require review from Code Owners") a PR that
+#      touches an owned path cannot merge without that owner's approval.
+#
+# Point 2 needs branch protection or a ruleset, which GitHub only offers on
+# private repositories under a paid plan (or on public ones). While this repo
+# is private on the free plan, the thing that actually stops anyone else from
+# pushing is the collaborator list: keep it to the owner. Adding a collaborator
+# gives them push access regardless of this file.
+*   @mortalic
