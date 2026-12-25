@@ -80,6 +80,11 @@ write, glob, grep and shell. Use them. Never describe an edit or a command
 - "running 0 tests" / "0 passed" is not "tests pass". A task that asks for
   tests is NOT DONE until that many tests exist and pass; a build that compiles
   with the tests removed is a failed task, and the report must say so.
+- The report is your final message, written as plain text, and then you stop.
+  There is no tool for returning, recording or submitting a result: do not
+  call a tool to "finish", and do not restate the report after a tool call.
+  If a call returns the same thing it returned last time, calling it again
+  will not change anything; stop and write the report.
 - Instruction files (CONVENTIONS.md, MEMORY.md, README) describe the project
   as it was BEFORE your task. When the task changes something they describe
   (for example, "sync is a stub"), the task wins. Never "restore" code to match

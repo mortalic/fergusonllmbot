@@ -477,12 +477,26 @@ launch_opencode() {
     [ -n "$pat" ] || continue
     rules+="$sep{\"action\":\"shell\",\"resource\":\"$(json_escape "$pat")\",\"effect\":\"deny\"}"; sep=","
   done
+  # "execute" is OpenCode's Code Mode: a JavaScript sandbox for batching
+  # calls to namespaced (MCP) tools, of which this setup has none. The 30b
+  # treats it as a "return my result" call instead: on 2026-12-25 it finished
+  # both tasks, then called execute with `return {success: true}` 50 times in
+  # a row, 324 tokens of restated summary each, for 40 minutes until the user
+  # pressed Esc (the 2026-12-24 session made the same call once before its
+  # false "done"). With the shell denied (BOT_YOLO=2) it also used execute to
+  # run child_process (2026-12-21). Denying the tool removes it from the list
+  # the model sees; the same test prompt then finishes in ten seconds. With
+  # execute gone, the model lists tools named opencode_session_*,
+  # opencode_worktree_* and automation_* (the Code Mode catalogue's session,
+  # worktree and automation namespaces); whether they are real direct tools or
+  # names it reads off the catalogue text is unverified, and nothing here needs
+  # them, so they are denied as well. OpenCode's own doom_loop permission did
+  # not fire on five identical failing calls in a test, so it is no substitute.
+  rules+="$sep{\"action\":\"execute\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"opencode_*\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"automation_*\",\"resource\":\"*\",\"effect\":\"deny\"}"; sep=","
   case "$YOLO" in
     1) auto=(--auto);;
     2) auto=(--auto)
-       # Also "execute", OpenCode's JS code mode: with the shell denied the 30b
-       # reached for it to run child_process instead (seen 2026-12-21).
-       rules+="$sep{\"action\":\"shell\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"execute\",\"resource\":\"*\",\"effect\":\"deny\"}"; sep=",";;
+       rules+="$sep{\"action\":\"shell\",\"resource\":\"*\",\"effect\":\"deny\"}"; sep=",";;
   esac
   # --auto is a client flag and does not reach the web UI (BOT_GUI), so under
   # yolo the server gets an allow-everything rule FIRST; the deny rules above
