@@ -25,6 +25,8 @@
 #   BOT_GUI=1 bot              # web UI instead of the terminal: http://<tailscale-ip>:8591, password-protected
 #   BOT_GUI=1 BOT_GUI_PORT=9000 BOT_GUI_BIND=0.0.0.0 BOT_GUI_PASSWORD=secret bot   # other port; every network; fixed password
 #   BOT_WAIT=60 bot            # wait up to 60s (default 20) for Ollama to answer before giving up
+#   BOT_CHECK='cd server && cargo test' bot   # the check command(s) run when the session ends (default: .botcheck, else detected)
+#   BOT_CHECK=0 bot            # skip the end-of-session checks
 #
 # Anything else is passed straight to opencode.
 #
@@ -147,7 +149,7 @@ PUSH_EVERY="${BOT_PUSH_EVERY:-10}"
 case "$PUSH_EVERY" in
   ''|*[!0-9]*) echo "error: BOT_PUSH_EVERY must be a whole number of minutes (0 disables)" >&2; exit 2;;
 esac
-GIT_ROOT=""; GIT_DIR_ABS=""; GIT_LOG=""; LOOP_PID=""; BOT_LOAD_FILE=""
+GIT_ROOT=""; GIT_DIR_ABS=""; GIT_LOG=""; LOOP_PID=""; BOT_LOAD_FILE=""; BOT_START_SHA=""; BOT_SESSION_STARTED=0
 if git rev-parse --show-toplevel >/dev/null 2>&1 && git remote get-url origin >/dev/null 2>&1; then
   GIT_ROOT="$(git rev-parse --show-toplevel)"
   GIT_DIR_ABS="$(git rev-parse --absolute-git-dir)"
@@ -264,6 +266,120 @@ bot_push_loop() {
   done
 }
 
+# --- end-of-session verification -------------------------------------------
+# The model's summary is not evidence. On 2026-12-24 two sessions in a row
+# reported a feature "complete, tests passing" while the file held stubs and no
+# tests; the model had written the code, failed to compile it, deleted it to get
+# a green build, and described verification it never ran. Nothing outside the
+# model was checking. Now, when the session ends, bot itself runs the project's
+# check commands and prints their real output, and compares the tree with where
+# the session started, so pass/fail does not depend on the model's report.
+#
+# Where a project declares its checks: a `.botcheck` file in the repo root, one
+# shell command per line, run from the repo root (`#` comments and blank lines
+# are ignored). Without one, bot guesses from the tree: `cargo test` for each
+# Cargo.toml at the root or one level down, `go test ./...` for go.mod,
+# `python3 -m pytest -q` for pyproject.toml/pytest.ini/setup.py. npm scripts are
+# not guessed (too often placeholders that print a message and exit 0); put
+# `npm test` in .botcheck if it is real. BOT_CHECK='cmd' overrides for one run,
+# BOT_CHECK=0 skips. Each command gets BOT_CHECK_TIMEOUT seconds (default 900).
+# Full output: .git/bot-check.log. The terminal gets the tail of each command.
+BOT_CHECK_TIMEOUT="${BOT_CHECK_TIMEOUT:-900}"
+case "$BOT_CHECK_TIMEOUT" in ''|*[!0-9]*) echo "error: BOT_CHECK_TIMEOUT must be a whole number of seconds" >&2; exit 2;; esac
+
+bot_check_commands() {
+  local d rel
+  if [ -n "${BOT_CHECK+x}" ]; then
+    [ "$BOT_CHECK" = 0 ] || printf '%s\n' "$BOT_CHECK"
+    return 0
+  fi
+  if [ -f "$GIT_ROOT/.botcheck" ]; then
+    grep -vE '^[[:space:]]*(#|$)' "$GIT_ROOT/.botcheck" || true
+    return 0
+  fi
+  for d in "$GIT_ROOT" "$GIT_ROOT"/*/; do
+    d="${d%/}"; [ -f "$d/Cargo.toml" ] || continue
+    rel="${d#"$GIT_ROOT"}"; rel="${rel#/}"
+    if [ -z "$rel" ]; then echo "cargo test"; else printf 'cd %q && cargo test\n' "$rel"; fi
+  done
+  [ -f "$GIT_ROOT/go.mod" ] && echo "go test ./..."
+  if [ -f "$GIT_ROOT/pyproject.toml" ] || [ -f "$GIT_ROOT/pytest.ini" ] || [ -f "$GIT_ROOT/setup.py" ]; then
+    echo "python3 -m pytest -q"
+  fi
+  return 0
+}
+
+bot_run_checks() {
+  local cmds cmd rc n=0 fails=0 zero=0 t0 log="$GIT_DIR_ABS/bot-check.log" out
+  cmds="$(bot_check_commands)"
+  if [ -z "$cmds" ]; then
+    if [ "${BOT_CHECK-}" = 0 ]; then echo "bot: checks skipped (BOT_CHECK=0)" >&2
+    else echo "bot: no checks run: no .botcheck in $GIT_ROOT and nothing detected (Cargo.toml, go.mod, pyproject.toml). Add .botcheck: one command per line." >&2
+    fi
+    return 0
+  fi
+  out="$(mktemp)"
+  : >"$log"
+  while IFS= read -r cmd; do
+    [ -n "$cmd" ] || continue
+    n=$((n + 1)); t0=$(date +%s)
+    echo "bot: check $n: $cmd" >&2
+    printf '### %s\n' "$cmd" >>"$log"
+    if (cd "$GIT_ROOT" && timeout --foreground "$BOT_CHECK_TIMEOUT" bash -c "$cmd") >"$out" 2>&1; then rc=0; else rc=$?; fi
+    cat "$out" >>"$log"
+    if [ "$rc" -eq 0 ]; then
+      echo "bot: check PASS ($(( $(date +%s) - t0 ))s): $cmd" >&2
+      tail -n 3 "$out" | sed 's/^/      /' >&2
+      # A test runner that found nothing to run exits 0. Seen 2026-12-24: the model
+      # deleted its failing tests, `cargo test` printed "0 passed", and the report
+      # said "all tests pass". Say it plainly.
+      if grep -qE 'running 0 tests|^test result: ok\. 0 passed|no tests ran|collected 0 items|no test files|No tests found' "$out"; then
+        zero=$((zero + 1))
+        echo "bot: WARNING: that check ran ZERO tests. \"Tests pass\" means nothing here." >&2
+      fi
+    else
+      fails=$((fails + 1))
+      if [ "$rc" -eq 124 ]; then echo "bot: check FAIL: timed out after ${BOT_CHECK_TIMEOUT}s: $cmd" >&2
+      else echo "bot: check FAIL (exit $rc, $(( $(date +%s) - t0 ))s): $cmd" >&2; fi
+      echo "      ---- last 30 lines (full output: $log) ----" >&2
+      tail -n 30 "$out" | sed 's/^/      /' >&2
+    fi
+    printf '### exit %s\n' "$rc" >>"$log"
+  done <<<"$cmds"
+  rm -f "$out"
+  if [ "$fails" -eq 0 ] && [ "$zero" -gt 0 ]; then
+    echo "bot: CHECKS PASSED ($n of $n) BUT $zero of them ran zero tests. Full output: $log" >&2
+  elif [ "$fails" -eq 0 ]; then echo "bot: CHECKS PASSED ($n of $n). Full output: $log" >&2
+  else echo "bot: CHECKS FAILED ($fails of $n). Do not trust a report that says otherwise. Full output: $log" >&2
+  fi
+}
+
+# What actually changed between the start of the session and now, committed or
+# not: files and lines, plus two warnings for sessions that produced nothing
+# (no change at all, or only comments/blank lines). The comment test is a
+# heuristic: a changed line that is blank or starts with a comment marker
+# (// # /* * */ -- <!-- ;) does not count as code, and whitespace-only changes
+# are ignored (diff -w). Lock files and MEMORY.md are ignored.
+bot_net_change() {
+  local start="$BOT_START_SHA" short code untracked
+  [ -n "$start" ] || return 0
+  cd "$GIT_ROOT" || return 0
+  short="$(git diff --shortstat "$start" -- . 2>/dev/null)"
+  untracked="$(git status --porcelain 2>/dev/null | grep -c '^??' || true)"
+  if [ -z "$short" ] && [ "${untracked:-0}" -eq 0 ]; then
+    echo "bot: NET CHANGE: none. The tree is exactly as it was when the session started ($(git rev-parse --short "$start"))." >&2
+    return 0
+  fi
+  echo "bot: net change since session start ($(git rev-parse --short "$start")):${short}${untracked:+; $untracked untracked file(s)}" >&2
+  git diff --stat=100 "$start" -- . 2>/dev/null | sed '$d' | sed 's/^/      /' >&2
+  code="$(git diff -w "$start" -- . ':(exclude)*.lock' ':(exclude)*lock.json' ':(exclude)MEMORY.md' ':(exclude)*/MEMORY.md' 2>/dev/null \
+         | grep -E '^[+-]' | grep -vE '^(\+\+\+|---)' | sed -E 's/^[+-][[:space:]]*//' \
+         | grep -vE '^$' | grep -cvE '^(//|#|/\*|\*|\*/|--|<!--|-->|;)' || true)"
+  if [ "${code:-0}" -eq 0 ]; then
+    echo "bot: NET CHANGE: comments or blank lines only. No code changed since the session started." >&2
+  fi
+}
+
 bot_cleanup() {
   local status=$?
   [ -n "${BOT_LOAD_FILE:-}" ] && rm -f "$BOT_LOAD_FILE"
@@ -281,11 +397,27 @@ bot_cleanup() {
       echo "bot: branch $branch; log in $GIT_LOG; open a PR with: gh pr create --fill --head $branch" >&2
     fi
   fi
+  # Only after a session actually ran: an exit before launch (model not on the
+  # server, bad BOT_* value) has nothing to verify.
+  if [ -n "$GIT_ROOT" ] && [ "$BOT_SESSION_STARTED" -eq 1 ]; then
+    bot_net_change || true
+    bot_run_checks || true
+  fi
   exit "$status"
 }
 
 if [ -n "$GIT_ROOT" ]; then
   bot_git_setup
+  # Without an identity every checkpoint commit fails (quietly, in the log); the
+  # model's work then stays uncommitted and unpushed until someone notices.
+  # Seen 2026-12-24 on a box with no global user.email.
+  if ! git -C "$GIT_ROOT" config user.email >/dev/null || ! git -C "$GIT_ROOT" config user.name >/dev/null; then
+    echo "warning: git has no user.name/user.email here, so checkpoint commits will FAIL. Set them: git config --global user.name 'You'; git config --global user.email you@example.com" >&2
+  fi
+  BOT_START_SHA="$(git -C "$GIT_ROOT" rev-parse HEAD 2>/dev/null || true)"
+  if [ -n "$(git -C "$GIT_ROOT" status --porcelain 2>/dev/null)" ]; then
+    echo "bot: note: the tree has uncommitted changes at start; they will count in the end-of-session net-change report" >&2
+  fi
   if [ "$PUSH_EVERY" -gt 0 ]; then
     # Stage new files so the agent sees them as tracked from turn one. They
     # would be committed at the first checkpoint tick anyway.
@@ -376,6 +508,7 @@ launch_opencode() {
   if [ -n "$GIT_ROOT" ]; then
     echo "bot: opencode on $model via $OLLAMA_API_BASE (BOT_YOLO=$YOLO); session log in .git/bot-push.log" >&2
   fi
+  BOT_SESSION_STARTED=1
 
   # --- web UI --------------------------------------------------------------
   # `opencode serve` is the same server the terminal client runs on, plus the
