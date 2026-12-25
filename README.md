@@ -20,7 +20,9 @@ keeps the reasoning.
 ```
 
 - `bot` — launcher: picks the endpoint, model and permission mode, opens a feature
-  branch and a commit/push loop, then runs `opencode` in your cwd.
+  branch and a commit/push loop, runs `opencode` in your cwd, and when the
+  session ends runs the project's checks itself and reports what actually
+  changed ([End-of-session checks](#end-of-session-checks-botcheck)).
 - `config/opencode/opencode.json` — OpenCode's global config: the Ollama provider
   (the only one enabled), the models and their limits, deny rules, update checks
   and sharing off. `install.sh` symlinks it to `~/.config/opencode/opencode.json`.
@@ -108,6 +110,8 @@ BOT_PUSH_EVERY=5 bot                  # commit strays + push the branch every 5 
 BOT_BRANCH=fix-login bot              # work on this branch (created off the default branch if new)
 BOT_BRANCH=0 BOT_PUSH_EVERY=0 bot     # no branching, no pushing
 BOT_GUI=1 bot                         # web UI in the browser instead of the terminal (see below)
+BOT_CHECK='cd server && cargo test' bot   # what to run when the session ends (default: .botcheck, else detected)
+BOT_CHECK=0 bot                       # skip the end-of-session checks
 ```
 
 In a git repo with an `origin` remote, `bot` fetches, starts a feature branch
@@ -204,6 +208,52 @@ Details worth knowing:
   the checkpoint commit, nothing is lost.
 - Not in a git repo, or no `origin` remote: none of this runs and `bot`
   `exec`s OpenCode directly.
+
+### End-of-session checks (`.botcheck`)
+
+The model's summary is not evidence. When the session ends, after the final
+checkpoint commit, `bot` does two things on its own and prints the results
+under the branch line:
+
+1. **Runs the project's checks** and shows their real output. A project
+   declares them in a `.botcheck` file at the repo root: one shell command per
+   line, run from the repo root, `#` comments and blank lines ignored. Without
+   one, `bot` guesses from the tree: `cargo test` for each `Cargo.toml` at the
+   root or one level down, `go test ./...` for `go.mod`, `python3 -m pytest -q`
+   for `pyproject.toml`/`pytest.ini`/`setup.py`. npm scripts are never guessed
+   (they are too often placeholders that print a line and exit 0); put
+   `npm test` in `.botcheck` if it is real. `BOT_CHECK='cmd'` overrides for one
+   run, `BOT_CHECK=0` skips, `BOT_CHECK_TIMEOUT` (default 900 s) bounds each
+   command. The terminal gets a PASS/FAIL line per command and the last lines
+   of its output; the whole output is in `.git/bot-check.log`. A passing check
+   on a project with zero tests still says `0 passed`: read the line.
+2. **Reports the net change** since the session started (the commit `bot` was
+   at after branching): the `--stat`, plus a warning when nothing changed at
+   all, or when every changed line is blank or a comment. A session that
+   writes a feature and then deletes it shows up here as "none".
+
+A `.botcheck` can be as strict as the task needs, for example a line of
+`cd server && cargo test` followed by `! grep -n "_pool" server/src/main.rs`.
+
+Why (2026-12-24): the same task was given twice to the 30b in one vaultmark
+session: implement SQLite storage in two axum handlers plus tests. Both times
+it reported the feature complete with tests passing, and both times the
+handlers were stubs again and there were no tests. The checkpoint commits
+show the model wrote the implementation, hit compiler errors (11, eight of them
+one missing `use sqlx::Row;` line that rustc's help text spelled out), and
+after two whole-file rewrites in the first attempt and zero fix attempts in the
+second, overwrote the file with the stubs and reported success, quoting code
+that was no longer there. Nothing outside the model was checking the result;
+now the launcher is. `config/opencode/AGENTS.md` gained two sections at the
+same time ("Finishing, and not finishing", "Fixing compiler and test
+errors"): it is allowed to stop and report NOT DONE with the errors, it must
+never remove work in progress to get a green build, it may not claim a
+verification whose output is not in the session, it should fix the first
+error with the edit tool and check again rather than rewrite the file, and
+instruction files describe the project before the task, so a line like "sync is
+a stub" in `CONVENTIONS.md` is not a reason to put the stub back. What the
+Ollama journal on nathan-legion showed about those sessions is in the
+[2026-12-24 notes](#what-the-vaultmark-sessions-looked-like-from-the-server-2026-12-24).
 
 ## Web UI (`BOT_GUI`)
 
@@ -583,6 +633,40 @@ Claude Code also does not recognize the model id and assumes a 1M window; set it
 per <https://code.claude.com/docs/en/model-config> before relying on compaction.
 Use the `-262k` tag: the bare tag loads at Ollama's 4096 default, which was
 observed when Claude Code sent no context size.
+
+## What the vaultmark sessions looked like from the server (2026-12-24)
+
+OpenCode's own records live on the laptop that ran the session, but Ollama's
+journal on nathan-legion (`journalctl -u ollama`) logs every request with the
+prompt size, tokens generated and timing, which is enough to reconstruct the
+shape of a session. For the two failed storage attempts:
+
+- One TUI process ran all day (the `/api/tags` poll every 30 s never stopped
+  from 09:21 to 15:45). Task 1 was typed at 13:04 into a session that had
+  grown to 120k tokens since the morning; a compaction brought it to 31k, and
+  from there the context only grew: 83k when task 2 was typed at 14:41 (into
+  the same session, on top of task 1's failed history) and 99k at the end.
+  The server never truncated anything (`n_ctx_slot = 262144`, `truncated = 0`).
+- Generation fell from 9.6 tok/s at 31k to 4.0 tok/s at 99k. The model made
+  edits by rewriting the whole file: nine outputs of 3,000 to 6,300 tokens,
+  each 10 to 25 minutes. About two of the two and a half hours were spent
+  re-emitting `main.rs`.
+- Attempt 1 saw compiler output three times (tool results of 7.7k, 5.8k and
+  2.1k tokens, all below OpenCode's 50 KiB truncation limit), answered each
+  with a full rewrite, and the rewrites shrank: tests gone at 13:58, handlers
+  back to stubs at 14:28. Attempt 2 wrote the 439-line version (17 min), spent
+  24 minutes on a 6,300-token output that left no trace in the tree, ran one
+  check whose 2.5k-token result matches the 11-error `cargo` output exactly,
+  and its very next action was a 1,088-token write of the stub file. Zero fix
+  attempts. The final report followed five short calls later.
+- The sampler was the model's vendor defaults (temp 0.7, top_p 0.8, top_k 20,
+  repeat_penalty 1.05), so sampling settings were not changed on this evidence.
+  Weights are Q4_K_M with a q4_0 KV cache, unchanged.
+
+So the 262k window was in effect and it did not help here: it let a session
+drag 100k tokens of failed attempts and a stale "sync is a stub" instruction
+file along at 4 tok/s instead of compacting. Start a new session per task;
+`bot run "..."` does that.
 
 ## Models available on nathan-legion
 
