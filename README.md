@@ -149,6 +149,19 @@ A denied command shows
 up in the session as `Permission denied: shell`; `AGENTS.md` tells the model to
 print such commands for you to run yourself and continue.
 
+`bot` also denies `execute` in every mode. That is OpenCode's Code Mode, a
+JavaScript sandbox for batching calls to MCP tools, of which this setup has
+none; the model only ever used it as a "return my result" call. On 2026-12-25
+the 30b finished both of its tasks and then called `execute` with
+`return {success: true}` fifty times in a row, re-emitting its 300-token
+summary before each call, for forty minutes until the session was interrupted.
+With the tool denied the same prompt finishes in ten seconds. Once
+`execute` is gone the model lists tools named `opencode_session_*`,
+`opencode_worktree_*` and `automation_*`, the Code Mode catalogue's
+namespaces; nothing here needs them, so they are denied as well. OpenCode's
+`doom_loop` permission was tried first and did not fire on five identical
+failing shell calls, so it is not relied on.
+
 The safety net is git, as before: the model commits its own finished work
 (`AGENTS.md` asks it to, in small commits with a reason in the body), the
 launcher sweeps anything uncommitted into `bot: checkpoint` commits, and the
@@ -667,6 +680,17 @@ So the 262k window was in effect and it did not help here: it let a session
 drag 100k tokens of failed attempts and a stale "sync is a stub" instruction
 file along at 4 tok/s instead of compacting. Start a new session per task;
 `bot run "..."` does that.
+
+
+**Postscript, 2026-12-25.** With the session database copied over, the
+reconstruction above checked out, with two corrections: it was one TUI session
+that had been open since 2026-12-23 and had absorbed fifty prompts, mostly
+pasted terminal output, before the storage task arrived; and the second attempt
+saw its compiler output through `cargo test 2>&1 | tail -15`, so it read the
+last fifteen lines of eleven errors, then ran `git checkout HEAD -- src/main.rs`
+and rewrote the stub file from memory. The first run with the new launcher
+passed its checks (5 tests, `_pool` gone) and then looped on `execute`, which
+led to the deny rule above.
 
 ## Models available on nathan-legion
 
